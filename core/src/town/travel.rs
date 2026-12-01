@@ -83,6 +83,15 @@ impl TravelTransport {
         }
     }
 
+    /// イベント基礎確率の倍率（ADR-0026: 徒歩1.0 / 馬0.8 / 馬車1.2）
+    pub fn encounter_multiplier(&self) -> f32 {
+        match self {
+            TravelTransport::Foot => 1.0,
+            TravelTransport::Horse => 0.8,
+            TravelTransport::Carriage => 1.2,
+        }
+    }
+
     /// 基準所要日数
     pub fn base_days(&self) -> u32 {
         match self {
@@ -138,6 +147,11 @@ impl TravelPlan {
             posture,
             transport,
         }
+    }
+
+    /// 姿勢別の基礎遭遇率に移動手段の倍率を掛けた、1日あたりのイベント基礎確率（0.0..=1.0）
+    pub fn encounter_probability(&self) -> f32 {
+        (self.posture.base_probability() * self.transport.encounter_multiplier()).clamp(0.0, 1.0)
     }
 
     /// 姿勢と手段から総所要日数を算出
@@ -292,7 +306,7 @@ impl TravelSimulation {
     ) -> TravelStepOutcome {
         // 突発イベントの抽選
         let triggered =
-            try_trigger_sudden_event(registry, history, self.plan.posture.base_probability(), rng);
+            try_trigger_sudden_event(registry, history, self.plan.encounter_probability(), rng);
 
         if let Some(event) = triggered {
             let msg = format!(
@@ -443,6 +457,32 @@ mod tests {
         assert_eq!(sim.current_day, 1);
         assert_eq!(sim.total_days, 2);
         assert!(msg.contains("馬車"));
+    }
+
+    #[test]
+    fn test_encounter_probability_applies_transport_multiplier() {
+        let foot = TravelPlan::new(
+            AreaId::Town,
+            AreaId::Village,
+            TravelPosture::Normal,
+            TravelTransport::Foot,
+        );
+        let horse = TravelPlan {
+            transport: TravelTransport::Horse,
+            ..foot.clone()
+        };
+        let carriage = TravelPlan {
+            transport: TravelTransport::Carriage,
+            ..foot.clone()
+        };
+        assert!((foot.encounter_probability() - 0.35).abs() < 1e-6);
+        assert!(horse.encounter_probability() < foot.encounter_probability());
+        assert!(carriage.encounter_probability() > foot.encounter_probability());
+        let bold_carriage = TravelPlan {
+            posture: TravelPosture::Bold,
+            ..carriage
+        };
+        assert!(bold_carriage.encounter_probability() <= 1.0);
     }
 
     #[test]
