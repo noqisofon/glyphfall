@@ -92,6 +92,15 @@ impl TravelTransport {
         }
     }
 
+    /// 突発イベント基礎確率への倍率（ADR-0026: 徒歩1.0 / 馬0.8 / 馬車1.2）
+    pub fn event_probability_multiplier(&self) -> f32 {
+        match self {
+            TravelTransport::Foot => 1.0,
+            TravelTransport::Horse => 0.8,
+            TravelTransport::Carriage => 1.2,
+        }
+    }
+
     pub fn description(&self) -> &'static str {
         match self {
             TravelTransport::Foot => "自らの足で歩く。費用: 0G / 所要: 3日 / 安全度: 基準",
@@ -148,6 +157,12 @@ impl TravelPlan {
             TravelPosture::Normal => base,
             TravelPosture::Bold => base.saturating_sub(1).max(1),
         }
+    }
+
+    /// 姿勢の基礎確率に移動手段の倍率を掛けた、1日あたりの突発イベント発生確率（0.0〜1.0）
+    pub fn event_probability(&self) -> f32 {
+        (self.posture.base_probability() * self.transport.event_probability_multiplier())
+            .clamp(0.0, 1.0)
     }
 }
 
@@ -292,7 +307,7 @@ impl TravelSimulation {
     ) -> TravelStepOutcome {
         // 突発イベントの抽選
         let triggered =
-            try_trigger_sudden_event(registry, history, self.plan.posture.base_probability(), rng);
+            try_trigger_sudden_event(registry, history, self.plan.event_probability(), rng);
 
         if let Some(event) = triggered {
             let msg = format!(
@@ -443,6 +458,61 @@ mod tests {
         assert_eq!(sim.current_day, 1);
         assert_eq!(sim.total_days, 2);
         assert!(msg.contains("馬車"));
+    }
+
+    #[test]
+    fn test_event_probability_multiplier_by_transport() {
+        let p = |posture, transport| {
+            TravelPlan::new(AreaId::Town, AreaId::Village, posture, transport).event_probability()
+        };
+        let eps = 1e-6;
+        // 徒歩は姿勢の基礎確率そのまま
+        assert!((p(TravelPosture::Normal, TravelTransport::Foot) - 0.35).abs() < eps);
+        // 馬は0.8倍、馬車は1.2倍
+        assert!((p(TravelPosture::Normal, TravelTransport::Horse) - 0.28).abs() < eps);
+        assert!((p(TravelPosture::Normal, TravelTransport::Carriage) - 0.42).abs() < eps);
+        // 馬 < 徒歩 < 馬車 の順序が全姿勢で保たれる
+        for posture in TravelPosture::ALL {
+            assert!(p(posture, TravelTransport::Horse) < p(posture, TravelTransport::Foot));
+            assert!(p(posture, TravelTransport::Foot) < p(posture, TravelTransport::Carriage));
+            for t in TravelTransport::ALL {
+                assert!((0.0..=1.0).contains(&p(posture, t)));
+            }
+        }
+    }
+
+    #[test]
+    fn test_transport_costs_and_base_days_match_adr0026() {
+        assert_eq!(TravelTransport::Foot.cost(), 0);
+        assert_eq!(TravelTransport::Horse.cost(), 40);
+        assert_eq!(TravelTransport::Carriage.cost(), 80);
+        assert_eq!(TravelTransport::Foot.base_days(), 3);
+        assert_eq!(TravelTransport::Horse.base_days(), 1);
+        assert_eq!(TravelTransport::Carriage.base_days(), 2);
+    }
+
+    #[test]
+    fn test_multiplier_affects_event_frequency() {
+        // 同じシード群でも、確率が低い馬のほうが馬車より発生回数が少なくなる
+        let count = |transport| {
+            let registry = SuddenEventRegistry::travel_default();
+            let mut n = 0;
+            for seed in 0..2000u64 {
+                let mut sim =
+                    TravelSimulation::new(AreaId::Town, AreaId::Village, Position { x: 0, y: 0 });
+                sim.plan.transport = transport;
+                sim.plan.posture = TravelPosture::Normal;
+                sim.start_travel();
+                let mut history = SuddenEventHistory::default();
+                let mut rng = StdRng::seed_from_u64(seed);
+                let outcome = sim.advance_day(&registry, &mut history, &mut rng);
+                if matches!(outcome, TravelStepOutcome::EventOccurred { .. }) {
+                    n += 1;
+                }
+            }
+            n
+        };
+        assert!(count(TravelTransport::Horse) < count(TravelTransport::Carriage));
     }
 
     #[test]
