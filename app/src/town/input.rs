@@ -3,7 +3,7 @@ use super::{
     QuerySubject, QuestionType, TownStateRes, TravelPhase, TravelPosture, TravelSimulation,
     TravelStepOutcome, TravelTransport, SHOP_ITEMS,
 };
-use crate::event::{SuddenEventCategory, SuddenEventHistoryRes, SuddenEventRegistryRes};
+use crate::event::{SuddenEventHistoryRes, SuddenEventRegistryRes};
 use crate::party::{PlayerInventoryRes, CURRENCY_UNIT};
 use crate::{ActiveDialogue, DEBUG_KEYS};
 use crate::{AppMode, CommandMenuStage, CommandMenuState, PartyStateRes, ShowMessage, TravelState};
@@ -721,35 +721,17 @@ pub fn handle_travel_input(
         TravelPhase::EncounterEvent => {
             // [Space] または [Enter]: イベント解決 / 戦闘突入
             if keyboard.just_pressed(KeyCode::Space) || keyboard.just_pressed(KeyCode::Enter) {
-                let category = sim.pending_event.as_ref().map(|e| e.category);
-                match category {
-                    Some(SuddenEventCategory::Bandit) | Some(SuddenEventCategory::WildAnimal) => {
-                        // 目的地の街へ切り替えてから戦闘へ突入
-                        let dest = sim.plan.destination;
-                        let spawn = sim.spawn_pos;
-                        town.switch_area(dest, spawn, &mut rng);
-                        *mode = AppMode::Battle;
-                        dialogue_res.0 = None;
-                        reset_sim = true;
-                        msg_events.send(ShowMessage(
-                            "魔物・山賊が襲いかかってきた！ 武器を構えろ！".into(),
-                        ));
-                    }
-                    _ => {
-                        // その他のイベントを解決して旅程再開
-                        let outcome = sim.resolve_event_and_continue();
-                        match outcome {
-                            TravelStepOutcome::Continued { message, .. } => {
-                                msg_events.send(ShowMessage(message));
-                            }
-                            TravelStepOutcome::Arrived { message, .. } => {
-                                msg_events.send(ShowMessage(message));
-                            }
-                            TravelStepOutcome::EventOccurred { message, .. } => {
-                                msg_events.send(ShowMessage(message));
-                            }
-                        }
-                    }
+                if sim.begin_event_battle() {
+                    // 旅の状態は保持したまま戦闘へ。終了後は暗転旅画面へ復帰する（ADR-0026）
+                    *mode = AppMode::Battle;
+                    dialogue_res.0 = None;
+                    msg_events.send(ShowMessage(
+                        "魔物・山賊が襲いかかってきた！ 武器を構えろ！".into(),
+                    ));
+                } else {
+                    // その他のイベントを解決して旅程再開
+                    let outcome = sim.resolve_event_and_continue();
+                    msg_events.send(ShowMessage(outcome.message().to_string()));
                 }
             }
         }

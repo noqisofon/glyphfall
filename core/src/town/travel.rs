@@ -214,6 +214,8 @@ pub struct TravelSimulation {
     pub current_message: String,
     pub log_history: Vec<String>,
     pub pending_event: Option<SuddenEventTriggered>,
+    /// 突発イベント起因の戦闘中かどうか。戦闘終了後に旅へ復帰するための目印（ADR-0026）
+    pub awaiting_battle: bool,
     /// 旅計画UIの選択中カーソル
     pub selected_index: usize,
 }
@@ -221,6 +223,17 @@ pub struct TravelSimulation {
 impl Default for TravelSimulation {
     fn default() -> Self {
         Self::new(AreaId::Town, AreaId::Village, Position { x: 20, y: 5 })
+    }
+}
+
+impl TravelStepOutcome {
+    /// 進行結果の表示用メッセージ
+    pub fn message(&self) -> &str {
+        match self {
+            TravelStepOutcome::Continued { message, .. }
+            | TravelStepOutcome::EventOccurred { message, .. }
+            | TravelStepOutcome::Arrived { message, .. } => message,
+        }
     }
 }
 
@@ -242,6 +255,7 @@ impl TravelSimulation {
             current_message: String::new(),
             log_history: Vec::new(),
             pending_event: None,
+            awaiting_battle: false,
             selected_index: 0,
         }
     }
@@ -290,6 +304,7 @@ impl TravelSimulation {
         self.total_days = self.plan.calculate_total_days();
         self.log_history.clear();
         self.pending_event = None;
+        self.awaiting_battle = false;
 
         let msg = self.generate_day_scenery(1);
         self.current_message = msg.clone();
@@ -355,6 +370,7 @@ impl TravelSimulation {
     /// イベント解決後に旅程を再開する
     pub fn resolve_event_and_continue(&mut self) -> TravelStepOutcome {
         self.pending_event = None;
+        self.awaiting_battle = false;
         if self.current_day >= self.total_days {
             self.phase = TravelPhase::Arrived;
             let msg = format!(
@@ -379,6 +395,28 @@ impl TravelSimulation {
                 message: msg,
             }
         }
+    }
+
+    /// 発生中のイベントが敵対的なら戦闘待ちにして true を返す（ADR-0026）。
+    /// それ以外（イベント未発生・非敵対イベント）では何もせず false を返す。
+    pub fn begin_event_battle(&mut self) -> bool {
+        let hostile = self.phase == TravelPhase::EncounterEvent
+            && self
+                .pending_event
+                .is_some_and(|event| event.category.is_hostile());
+        if hostile {
+            self.awaiting_battle = true;
+        }
+        hostile
+    }
+
+    /// 戦闘終了（勝利・逃走）後に旅程を再開する（ADR-0026）。
+    /// 旅の途中の戦闘でなければ None。
+    pub fn finish_event_battle(&mut self) -> Option<TravelStepOutcome> {
+        if !self.awaiting_battle {
+            return None;
+        }
+        Some(self.resolve_event_and_continue())
     }
 
     /// 日数・移動手段に応じた情景メッセージを生成
@@ -415,6 +453,7 @@ impl TravelSimulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::{ReoccurrenceRule, SuddenEventCategory, SuddenEventDef};
     use rand::rngs::StdRng;
     use rand::SeedableRng;
 
@@ -587,6 +626,80 @@ mod tests {
                 assert_eq!(sim.phase, TravelPhase::Arrived);
             }
             other => panic!("Expected arrival, but got {:?}", other),
+        }
+    }
+
+    /// 指定カテゴリのイベントが発生中の状態を作る
+    fn sim_with_event(
+        category: SuddenEventCategory,
+        transport: TravelTransport,
+    ) -> TravelSimulation {
+        let mut sim = TravelSimulation::default();
+        sim.plan.transport = transport;
+        sim.start_travel();
+        sim.plan.posture = TravelPosture::Bold;
+        let registry = SuddenEventRegistry {
+            events: vec![SuddenEventDef {
+                id: "test_event",
+                category,
+                weight: 1.0,
+                rule: ReoccurrenceRule::Unlimited,
+                message: "テストイベント",
+            }],
+        };
+        let mut history = SuddenEventHistory::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        while sim.pending_event.is_none() {
+            // イベントが出るまで、毎回1日目の旅行中へ巻き戻して抽選する
+            sim.phase = TravelPhase::Traveling;
+            sim.current_day = 1;
+            sim.advance_day(&registry, &mut history, &mut rng);
+        }
+        assert_eq!(sim.phase, TravelPhase::EncounterEvent);
+        sim
+    }
+
+    #[test]
+    fn test_hostile_event_battle_resumes_travel() {
+        for category in [SuddenEventCategory::Bandit, SuddenEventCategory::WildAnimal] {
+            let mut sim = sim_with_event(category, TravelTransport::Foot);
+            assert!(sim.finish_event_battle().is_none()); // 戦闘開始前は何もしない
+            assert!(sim.begin_event_battle());
+            assert!(sim.awaiting_battle);
+
+            let outcome = sim.finish_event_battle().expect("旅へ復帰する");
+            assert!(matches!(
+                outcome,
+                TravelStepOutcome::Continued { day: 2, .. }
+            ));
+            assert!(outcome.message().contains("第2日目"));
+            assert_eq!(sim.phase, TravelPhase::Traveling);
+            assert!(!sim.awaiting_battle);
+            assert!(sim.pending_event.is_none());
+        }
+    }
+
+    #[test]
+    fn test_battle_on_last_day_arrives_after_battle() {
+        let mut sim = sim_with_event(SuddenEventCategory::Bandit, TravelTransport::Horse);
+        assert!(sim.begin_event_battle());
+        let outcome = sim.finish_event_battle().expect("旅へ復帰する");
+        assert!(matches!(outcome, TravelStepOutcome::Arrived { .. }));
+        assert_eq!(sim.phase, TravelPhase::Arrived);
+    }
+
+    #[test]
+    fn test_non_hostile_events_do_not_start_battle() {
+        for category in [
+            SuddenEventCategory::PotentialCompanion,
+            SuddenEventCategory::DyingTraveler,
+            SuddenEventCategory::Checkpoint,
+            SuddenEventCategory::WeatherShift,
+        ] {
+            let mut sim = sim_with_event(category, TravelTransport::Foot);
+            assert!(!sim.begin_event_battle());
+            assert!(!sim.awaiting_battle);
+            assert_eq!(sim.phase, TravelPhase::EncounterEvent);
         }
     }
 }

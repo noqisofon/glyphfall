@@ -19,6 +19,13 @@ pub enum SuddenEventCategory {
     WeatherShift,
 }
 
+impl SuddenEventCategory {
+    /// 戦闘に突入するイベントかどうか（山賊・野生動物）。
+    pub fn is_hostile(&self) -> bool {
+        matches!(self, Self::Bandit | Self::WildAnimal)
+    }
+}
+
 /// イベントごとの再発生ルール。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReoccurrenceRule {
