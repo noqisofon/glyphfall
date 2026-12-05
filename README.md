@@ -36,6 +36,8 @@ cargo run -p glyphfall         # ゲームを起動
 - 罫線文字（`┌─┐│└─┘`）でグリッド計算してウィンドウ枠を自動生成
   - `spawn_message_window(parent, font, inner_cols, inner_rows, message)` で
     サイズと中身を指定するだけで枠が組み上がる
+- 枠の罫線は `[F2]` で単線・二重線（`╔═╗`）・太線（`┏━┓`）に切り替え可能（`BoxStyle`）
+  - Bizin Gothic に二重線の字形が無いため、二重線の枠だけ Mint Mono で描画
 - 緑モノクロのターミナル配色（`palette` モジュールで一括管理）
 - DQ的な1文字ずつのメッセージ送り演出（`TypewriterMessage` + `typewriter_tick`、Spaceで即時スキップ）
 - **影響度＆パーティ自律行動システム（ADR-0003）**
@@ -83,7 +85,6 @@ cargo run -p glyphfall         # ゲームを起動
 
 - ダンジョンのプロシージャル自動生成（部屋と通路のランダム接続。深層フロア展開はADR-0021でB1F〜B6Fの6階層まで実装済み）
 - 旅シミュレーション型ファストトラベルと創発イベント（ADR-0004）
-- 罫線を二重線・太線に切り替えられるようにする（`box_chars` を enum 化）
 - CRT風スキャンライン・グローのポストプロセス（`bevy::core_pipeline` のカスタムポストプロセスパスで別途追加）
 
 ## アーキテクチャ決定記録 (ADR)
