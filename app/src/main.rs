@@ -114,6 +114,7 @@ fn main() {
         .insert_resource(AppMode::Town)
         .insert_resource(FrameMode(AppMode::Town))
         .insert_resource(PlayerInventoryRes::default())
+        .insert_resource(party::TravelSkillsRes::default())
         .insert_resource(ActiveDialogue::default())
         .insert_resource(CommandMenuState::default())
         .insert_resource(TravelState::default())

@@ -5,7 +5,10 @@ use super::{
 use crate::{
     battle::{BattlePhase, BattleState, BattleStateRes, Monster},
     event::SuddenEventCategory,
-    party::{MentalState, PartyState, PartyStateRes, Personality, PlayerInventory, CURRENCY_UNIT},
+    party::{
+        MentalState, PartyState, PartyStateRes, Personality, PlayerInventory, TravelSkillsRes,
+        CURRENCY_UNIT,
+    },
     town::{
         DialogueSession, DialogueStage, TargetKind, TownState, TownStateRes, TravelPhase, INN_COST,
         QUESTION_TYPES,
@@ -14,6 +17,8 @@ use crate::{
     TravelState, DEBUG_KEYS, SHOP_ITEMS,
 };
 use bevy::prelude::*;
+use glyphfall_core::skill::{success_chance, SkillSet};
+use glyphfall_core::town::{available_choices, choice_check, COMPANION_CANDIDATES};
 
 pub fn is_dual_split_mode(mode: AppMode, dialogue: &Option<DialogueSession>) -> bool {
     match mode {
@@ -286,7 +291,15 @@ pub fn format_status_header(
                         header.push_str("操作: [自動進行中] (または [Space/Enter]で早送り)");
                     }
                     TravelPhase::EncounterEvent => {
-                        header.push_str("操作: [Space/Enter]突発事象に対応する");
+                        let single = sim
+                            .pending_event
+                            .as_ref()
+                            .is_none_or(|e| available_choices(e.category).len() == 1);
+                        header.push_str(if single {
+                            "操作: [Space/Enter]突発事象に対応する"
+                        } else {
+                            "操作: [1][2][3]行動を選ぶ"
+                        });
                     }
                     TravelPhase::Arrived => {
                         header.push_str("操作: [Space/Enter]目的地へ入る");
@@ -620,7 +633,46 @@ pub fn format_right_window(
     }
 }
 
-pub fn format_travel_center_display(travel: &TravelState, inv: &PlayerInventory) -> String {
+/// 突発イベントの選択肢を [1] 戦う ... の形で並べる。技能判定を伴うものは成功値も添える。
+fn format_event_choices(
+    category: SuddenEventCategory,
+    candidate_index: usize,
+    inv: &PlayerInventory,
+    skills: &SkillSet,
+) -> String {
+    let choices = available_choices(category);
+    if let [only] = choices {
+        return format!("[Space / Enter] {}", only.label(category));
+    }
+    choices
+        .iter()
+        .enumerate()
+        .map(|(i, choice)| {
+            let mut line = format!("[{}] {}", i + 1, choice.label(category));
+            if let Some(spec) = choice_check(category, *choice, candidate_index) {
+                let b = success_chance(&spec, skills, &inv.topics);
+                line.push_str(&format!(
+                    "  ({}判定 成功率{}%{})",
+                    spec.skill.label(),
+                    b.chance,
+                    if b.matched_phrases.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" / 関連フレーズ{}件", b.matched_phrases.len())
+                    }
+                ));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn format_travel_center_display(
+    travel: &TravelState,
+    inv: &PlayerInventory,
+    skills: &SkillSet,
+) -> String {
     let sim = match &travel.sim {
         Some(s) => s,
         None => return String::new(),
@@ -697,16 +749,16 @@ pub fn format_travel_center_display(travel: &TravelState, inv: &PlayerInventory)
             )
         }
         TravelPhase::EncounterEvent => {
-            let event_msg = sim
-                .pending_event
-                .as_ref()
-                .map(|e| e.message)
-                .unwrap_or(&sim.current_message);
-            let action_hint = match sim.pending_event.as_ref().map(|e| e.category) {
-                Some(SuddenEventCategory::Bandit) | Some(SuddenEventCategory::WildAnimal) => {
-                    "[Space / Enter] 武器を構えて戦闘に突入する！"
+            let event_msg = match sim.pending_event.as_ref() {
+                Some(e) if e.category == SuddenEventCategory::PotentialCompanion => {
+                    COMPANION_CANDIDATES[sim.event_candidate % COMPANION_CANDIDATES.len()].intro
                 }
-                _ => "[Space / Enter] 事態を切り抜けて旅を続ける",
+                Some(e) => e.message,
+                None => &sim.current_message,
+            };
+            let action_hint = match sim.pending_event.as_ref().map(|e| e.category) {
+                Some(category) => format_event_choices(category, sim.event_candidate, inv, skills),
+                None => "[Space / Enter] 旅を続ける".to_string(),
             };
 
             let prior_logs: Vec<&String> = sim
@@ -868,6 +920,7 @@ pub fn update_travel_simulation_display_system(
     mode: Res<AppMode>,
     travel: Res<TravelState>,
     inv: Res<PlayerInventoryRes>,
+    skills: Res<TravelSkillsRes>,
     mut query: Query<&mut Text, With<TravelSimulationTextNode>>,
 ) {
     if *mode != AppMode::Travel {
@@ -875,7 +928,7 @@ pub fn update_travel_simulation_display_system(
     }
     if mode.is_changed() || travel.is_changed() || inv.is_changed() {
         if let Ok(mut text) = query.get_single_mut() {
-            *text = Text::new(format_travel_center_display(&travel, &inv));
+            *text = Text::new(format_travel_center_display(&travel, &inv, &skills));
         }
     }
 }
