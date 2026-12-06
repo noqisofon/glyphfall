@@ -1,5 +1,6 @@
 pub mod animation;
 pub mod box_chars;
+pub mod scanline;
 pub mod view;
 
 pub use animation::*;

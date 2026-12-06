@@ -8,14 +8,21 @@
 - [x] M3: ADR-0004 の創発イベントを旅シミュに接続（2026-12-06）。山賊の交渉・回避と仲間候補の加入は「スキル補正＋関連フレーズ加算」の成功値で判定。行き倒れ・検問・天候は叩き台どおり。方針は ADR-0004 末尾に追記済み。値はすべて仮値（下の一覧）。
 - [ ] M4: 世界観プリセット（ADR-0025/0027）— **一部完了**（2026-12-05）。ADR-0025 の6軸・5種の世界・差分保存・階層の上書きを `core/src/world.rs` に実装。ADR-0027 の時代／様式と JSON 保存は要判断（詰まり参照）。
 - [x] M5: `box_chars` enum 化（2026-12-06）。`[F2]` で単線→二重線→太線を切り替え。`cargo check` まで確認、**画面表示は未確認**。
-- [ ] M6: CRT風スキャンライン
+- [x] M6: CRT風スキャンライン（2026-12-07）。`app/src/ui/scanline.rs`＋`scanline.wgsl`。Core2d のトーンマップ後にカスタムポストプロセスパスを挿入し、暗線と周辺減光を重ねる。`[F3]` で入切。`cargo check -p glyphfall --all-targets` 成功。**実際の画面表示・シェーダーの実行は未確認**。
 
 ## 次にやること
+- 手元で `cargo run -p glyphfall` し、`[F3]` でスキャンラインが入切できるか、字が読みにくくないか確認する。濃さ・周期・周辺減光は `ui/scanline.rs` の `DEFAULT_*`（仮値: 0.22 / 3px / 0.35）。
 - 「M4の要判断」に回答があれば M4 の残りを実装する。無ければ M6（CRT風スキャンライン）に着手する。
 - 手元で `cargo test -p glyphfall` を実行し、旅イベントの選択テスト4件（`test_bandit_fight_choice_enters_battle` ほか）を確認する。夜間環境では9分で打ち切られた。
 - 旅イベントの手動確認: 大胆に・徒歩で出発して突発イベントを出し、[1][2][3]の選択と成功率表示を見る。
 - 手元で `cargo run -p glyphfall` し、`[F2]` で3種の枠が切れ目なく表示されるか確認する。
 - 手元で `cargo test -p glyphfall` を実行し、戦闘→旅復帰のテスト2件を確認する（夜間はBevyのビルドを避けるため未実行）。
+
+## 2026-12-07 の作業（M6）
+- M4 は要判断が未回答のため M6 に着手。README の方針（`bevy::core_pipeline` のカスタムポストプロセスパス）どおり実装。WGSL は `load_internal_asset!` で埋め込み、assets/ は触っていない。
+- 仮置き: 既定は入（`[F3]` で切替）、設定は保存しない、画面の操作ガイドには未記載、周期は物理ピクセル基準（UIスケールで変わらない）。
+- 検証: `cargo check -p glyphfall --all-targets` 成功（`ShaderType` 派生由来の警告4件あり）、`cargo test -p glyphfall-core` 113件成功。app のテスト（`scanline` の入切テスト1件）はビルドが9分超で打ち切り**未実行**。シェーダーのコンパイルは実行時なので**未検証**。
+- 夜間環境で `cargo check` するには `apt-get update` のあと `libasound2-dev libudev-dev` が必要。
 
 ## 2026-12-06 の作業（その2: M3）
 - core: `skill.rs`（`SkillKind`＝話術・威圧、`SkillSet`、成功値の計算と判定）、`town/travel_event.rs`（選択肢・効果の解決）、`TravelSimulation::apply_event_resolution`（日数加算・戦闘待ち・メッセージ連結）を追加。技能は固定値のみで成長なし。種類を足すときは `SkillKind` の列挙子と `ALL`・`label`・初期値を更新する。

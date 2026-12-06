@@ -110,6 +110,8 @@ fn main() {
         }))
         .insert_resource(ClearColor(palette::BG))
         .insert_resource(ui::BoxStyleRes::default())
+        .add_plugins(ui::scanline::ScanlinePlugin)
+        .add_systems(Update, ui::scanline::scanline_toggle_system)
         .add_plugins(flow::screens_plugin)
         .insert_resource(AppMode::Town)
         .insert_resource(FrameMode(AppMode::Town))
@@ -215,7 +217,7 @@ fn main() {
 }
 
 fn spawn_camera(mut commands: Commands) {
-    commands.spawn(Camera2d);
+    commands.spawn((Camera2d, ui::scanline::ScanlineSettings::default()));
 }
 
 fn handle_common_input(
