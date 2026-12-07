@@ -35,6 +35,30 @@ pub const PARTY_CAPACITY: usize = 4;
 /// 仲間候補の初期影響度。
 pub const COMPANION_INITIAL_INFLUENCE: u8 = 50;
 
+// ── ちしき（フレーズ所持）による結果の分岐 ────────────────
+// 確率の加算（`related_phrases`）とは別に、特定のフレーズを手帳に持っていると結果そのものが変わる。
+
+/// 山賊との交渉: このフレーズがあると通行料が値切れる。
+pub const BANDIT_TOLL_PHRASE: &str = "通行料";
+/// 値切った通行料(G)。
+pub const BANDIT_TOLL_GOLD_DISCOUNTED: i32 = 5;
+/// 山賊を避ける: このフレーズがあると判定なしで抜け道に逃げ込める。
+pub const BANDIT_SHORTCUT_PHRASE: &str = "裏の抜け道";
+/// 仲間候補: 関連フレーズをこの件数以上持っていると、判定なしで加入する。
+pub const COMPANION_AUTO_JOIN_PHRASES: usize = 3;
+/// 行き倒れ: このフレーズがあると、やくそうが無くても応急処置で助けられる。
+pub const DYING_FIRST_AID_PHRASE: &str = "冒険者ギルド";
+/// 応急処置で助けた場合の礼金(G)。
+pub const DYING_FIRST_AID_REWARD_GOLD: i32 = 15;
+/// 検問: 免許が無くてもこのフレーズがあれば通行税が半額になる。
+pub const CHECKPOINT_GUILD_PHRASE: &str = "冒険者ギルド";
+/// 検問: このフレーズがあると検問を迂回できる（税は0Gだが日数が増える）。
+pub const CHECKPOINT_DETOUR_PHRASE: &str = "裏の抜け道";
+/// 迂回で増える所要日数。
+pub const CHECKPOINT_DETOUR_DAYS: u32 = 1;
+/// 天候急変: このフレーズがあると洞穴で雨をしのげ、日数が増えない。
+pub const WEATHER_SHELTER_PHRASE: &str = "洞穴";
+
 // ── 判定条件 ─────────────────────────────────────────────
 
 /// 山賊との交渉（話術）。
@@ -270,11 +294,22 @@ pub fn resolve_event<R: Rng>(
             );
             let detail = describe_check(&BANDIT_NEGOTIATE_CHECK, &result);
             if result.success {
-                let toll = BANDIT_TOLL_GOLD.min(ctx.inventory.gold).max(0);
+                let known = ctx.inventory.has_topic(BANDIT_TOLL_PHRASE);
+                let base = if known {
+                    BANDIT_TOLL_GOLD_DISCOUNTED
+                } else {
+                    BANDIT_TOLL_GOLD
+                };
+                let toll = base.min(ctx.inventory.gold).max(0);
                 ctx.inventory.gold -= toll;
+                let note = if known {
+                    "「通行料」の相場を知っていたので値切れた。"
+                } else {
+                    ""
+                };
                 EventResolution {
                     message: format!(
-                        "{detail}\n交渉が通った。通行料として{toll}Gを渡すと、山賊たちは道を空けた。"
+                        "{detail}\n交渉が通った。{note}通行料として{toll}Gを渡すと、山賊たちは道を空けた。"
                     ),
                     effect: EventEffect::Continue { extra_days: 0 },
                 }
@@ -283,6 +318,15 @@ pub fn resolve_event<R: Rng>(
                     message: format!("{detail}\n交渉は決裂した！ 山賊が武器を抜いた！"),
                     effect: EventEffect::StartBattle,
                 }
+            }
+        }
+        (SuddenEventCategory::Bandit, EventChoice::Avoid)
+            if ctx.inventory.has_topic(BANDIT_SHORTCUT_PHRASE) =>
+        {
+            EventResolution {
+                message: "「裏の抜け道」を知っていた。山賊に気づかれる前に脇道へ逃げ込み、やり過ごした。"
+                    .into(),
+                effect: EventEffect::Continue { extra_days: 0 },
             }
         }
         (SuddenEventCategory::Bandit, EventChoice::Avoid) => {
@@ -309,9 +353,19 @@ pub fn resolve_event<R: Rng>(
         (SuddenEventCategory::PotentialCompanion, EventChoice::Recruit) => {
             let candidate = COMPANION_CANDIDATES[candidate_index % COMPANION_CANDIDATES.len()];
             let spec = candidate.recruit_check();
+            let known = candidate
+                .related_phrases
+                .iter()
+                .filter(|p| ctx.inventory.has_topic(p))
+                .count();
+            let auto_join = known >= COMPANION_AUTO_JOIN_PHRASES;
             let result = resolve_check(&spec, ctx.skills, &ctx.inventory.topics, rng);
-            let detail = describe_check(&spec, &result);
-            if result.success {
+            let detail = if auto_join {
+                format!("共通の話題を{known}件知っていた。")
+            } else {
+                describe_check(&spec, &result)
+            };
+            if auto_join || result.success {
                 let placement = if ctx.party_len < PARTY_CAPACITY {
                     CompanionPlacement::Party
                 } else {
@@ -352,6 +406,15 @@ pub fn resolve_event<R: Rng>(
                     ),
                     effect: EventEffect::Continue { extra_days: 0 },
                 }
+            } else if ctx.inventory.has_topic(DYING_FIRST_AID_PHRASE) {
+                ctx.inventory.add_gold(DYING_FIRST_AID_REWARD_GOLD);
+                ctx.inventory.reputation += DYING_TRAVELER_HELP_REPUTATION;
+                EventResolution {
+                    message: format!(
+                        "【{DYING_TRAVELER_HEAL_ITEM}】は無いが、「{DYING_FIRST_AID_PHRASE}」で学んだ応急処置で旅人を助けた。{DYING_FIRST_AID_REWARD_GOLD}Gの礼を受け取った。（評判+{DYING_TRAVELER_HELP_REPUTATION}）"
+                    ),
+                    effect: EventEffect::Continue { extra_days: 0 },
+                }
             } else {
                 EventResolution {
                     message: format!(
@@ -371,6 +434,14 @@ pub fn resolve_event<R: Rng>(
             }
         }
         (SuddenEventCategory::Checkpoint, EventChoice::Proceed) => resolve_checkpoint(ctx),
+        (SuddenEventCategory::WeatherShift, EventChoice::Proceed)
+            if ctx.inventory.has_topic(WEATHER_SHELTER_PHRASE) =>
+        {
+            EventResolution {
+                message: "「洞穴」の場所を知っていた。そこで雨をしのぎ、遅れずに先へ進めた。".into(),
+                effect: EventEffect::Continue { extra_days: 0 },
+            }
+        }
         (SuddenEventCategory::WeatherShift, EventChoice::Proceed) => EventResolution {
             message: format!("雨宿りで足止めされ、到着が{WEATHER_DELAY_DAYS}日遅れそうだ。"),
             effect: EventEffect::Continue {
@@ -389,11 +460,24 @@ fn resolve_checkpoint(ctx: &mut EventContext) -> EventResolution {
             effect: EventEffect::Continue { extra_days: 0 },
         };
     }
-    let toll = if ctx.inventory.reputation <= CHECKPOINT_LOW_REPUTATION {
+    if ctx.inventory.has_topic(CHECKPOINT_DETOUR_PHRASE) {
+        return EventResolution {
+            message: format!(
+                "「{CHECKPOINT_DETOUR_PHRASE}」を使って検問を迂回した。税は免れたが{CHECKPOINT_DETOUR_DAYS}日余計にかかる。"
+            ),
+            effect: EventEffect::Continue {
+                extra_days: CHECKPOINT_DETOUR_DAYS,
+            },
+        };
+    }
+    let mut toll = if ctx.inventory.reputation <= CHECKPOINT_LOW_REPUTATION {
         CHECKPOINT_TOLL_GOLD * 2
     } else {
         CHECKPOINT_TOLL_GOLD
     };
+    if ctx.inventory.has_topic(CHECKPOINT_GUILD_PHRASE) {
+        toll /= 2;
+    }
     if ctx.inventory.spend_gold(toll) {
         EventResolution {
             message: format!("身元を示すものがなく、通行税として{toll}Gを払って通された。"),
@@ -770,5 +854,85 @@ mod tests {
         assert!(
             matches!(r.effect, EventEffect::Continue { extra_days } if extra_days == WEATHER_DELAY_DAYS)
         );
+    }
+    fn inv_with(gold: i32, topics: &[&str]) -> PlayerInventory {
+        let mut i = inv(gold);
+        i.topics = topics.iter().map(|t| t.to_string()).collect();
+        i
+    }
+
+    #[test]
+    fn toll_phrase_discounts_bandit_toll() {
+        for seed in 0..200 {
+            let mut i = inv_with(100, &[BANDIT_TOLL_PHRASE]);
+            let r = resolve(SuddenEventCategory::Bandit, EventChoice::Negotiate, &mut i, 4, seed)
+                .unwrap();
+            if matches!(r.effect, EventEffect::Continue { .. }) {
+                assert_eq!(i.gold, 100 - BANDIT_TOLL_GOLD_DISCOUNTED);
+                return;
+            }
+        }
+        panic!("交渉が一度も成功しなかった");
+    }
+
+    #[test]
+    fn shortcut_phrase_avoids_bandit_without_roll() {
+        for seed in 0..50 {
+            let mut i = inv_with(100, &[BANDIT_SHORTCUT_PHRASE]);
+            let r = resolve(SuddenEventCategory::Bandit, EventChoice::Avoid, &mut i, 4, seed)
+                .unwrap();
+            assert!(matches!(r.effect, EventEffect::Continue { extra_days: 0 }));
+        }
+    }
+
+    #[test]
+    fn many_related_phrases_auto_recruit() {
+        // 候補0（カイ）の関連フレーズを3件
+        for seed in 0..50 {
+            let mut i = inv_with(0, &["冒険者ギルド", "冒険者ギルド免許", "封魔の迷宮"]);
+            let r = resolve(
+                SuddenEventCategory::PotentialCompanion,
+                EventChoice::Recruit,
+                &mut i,
+                2,
+                seed,
+            )
+            .unwrap();
+            assert!(matches!(r.effect, EventEffect::CompanionJoins { .. }));
+        }
+    }
+
+    #[test]
+    fn first_aid_phrase_helps_without_herb() {
+        let mut i = inv_with(0, &[DYING_FIRST_AID_PHRASE]);
+        let r = resolve(SuddenEventCategory::DyingTraveler, EventChoice::Help, &mut i, 4, 1)
+            .unwrap();
+        assert!(matches!(r.effect, EventEffect::Continue { extra_days: 0 }));
+        assert_eq!(i.gold, DYING_FIRST_AID_REWARD_GOLD);
+        assert_eq!(i.reputation, DYING_TRAVELER_HELP_REPUTATION);
+    }
+
+    #[test]
+    fn checkpoint_guild_phrase_halves_toll_and_detour_skips_it() {
+        let mut i = inv_with(100, &[CHECKPOINT_GUILD_PHRASE]);
+        resolve(SuddenEventCategory::Checkpoint, EventChoice::Proceed, &mut i, 4, 1).unwrap();
+        assert_eq!(i.gold, 100 - CHECKPOINT_TOLL_GOLD / 2);
+
+        let mut i = inv_with(100, &[CHECKPOINT_DETOUR_PHRASE]);
+        let r = resolve(SuddenEventCategory::Checkpoint, EventChoice::Proceed, &mut i, 4, 1)
+            .unwrap();
+        assert_eq!(i.gold, 100);
+        assert!(matches!(
+            r.effect,
+            EventEffect::Continue { extra_days } if extra_days == CHECKPOINT_DETOUR_DAYS
+        ));
+    }
+
+    #[test]
+    fn shelter_phrase_cancels_weather_delay() {
+        let mut i = inv_with(0, &[WEATHER_SHELTER_PHRASE]);
+        let r = resolve(SuddenEventCategory::WeatherShift, EventChoice::Proceed, &mut i, 4, 1)
+            .unwrap();
+        assert!(matches!(r.effect, EventEffect::Continue { extra_days: 0 }));
     }
 }

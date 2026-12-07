@@ -18,6 +18,23 @@
 - 手元で `cargo run -p glyphfall` し、`[F2]` で3種の枠が切れ目なく表示されるか確認する。
 - 手元で `cargo test -p glyphfall` を実行し、戦闘→旅復帰のテスト2件を確認する（夜間はBevyのビルドを避けるため未実行）。
 
+## 2026-12-07 の作業（その2: 創発イベントのちしき分岐）
+- 指示: 創発イベント5件（山賊・仲間候補・行き倒れ・検問・天候）の結果を「ちしき（フレーズ所持）」で分岐させる。値は仮値で定数化。クマは対象外。
+- 既存の「フレーズ1件+10%」の確率加算はそのまま残し、その上に結果そのものが変わる分岐を `core/src/town/travel_event.rs` 先頭の定数で追加。テスト6件追加、`cargo test -p glyphfall-core` 119件成功、`cargo check -p glyphfall --all-targets` 成功。
+
+### ちしき分岐の仮値一覧（すべて `travel_event.rs` の定数）
+| イベント | 条件のフレーズ | 結果 | 定数 |
+| :--- | :--- | :--- | :--- |
+| 山賊（交渉・成功時） | 通行料 | 通行料が15G→5G | `BANDIT_TOLL_PHRASE` / `BANDIT_TOLL_GOLD_DISCOUNTED`=5 |
+| 山賊（避ける） | 裏の抜け道 | 判定なしで成功 | `BANDIT_SHORTCUT_PHRASE` |
+| 仲間候補（声をかける） | 候補の関連フレーズを3件以上 | 判定なしで加入 | `COMPANION_AUTO_JOIN_PHRASES`=3 |
+| 行き倒れ（助ける） | 冒険者ギルド | やくそう無しでも助けられる。礼金15G・評判+1 | `DYING_FIRST_AID_PHRASE` / `DYING_FIRST_AID_REWARD_GOLD`=15 |
+| 検問（免許なし） | 冒険者ギルド | 通行税が半額（10G／低評判は20G） | `CHECKPOINT_GUILD_PHRASE` |
+| 検問（免許なし） | 裏の抜け道 | 税0Gで迂回、日数+1（半額より優先） | `CHECKPOINT_DETOUR_PHRASE` / `CHECKPOINT_DETOUR_DAYS`=1 |
+| 天候急変 | 洞穴 | 洞穴で雨宿りし、遅れ0日 | `WEATHER_SHELTER_PHRASE` |
+- 検問の優先順位: 免許 ＞ 迂回（裏の抜け道） ＞ 半額（冒険者ギルド） ＞ 通常。
+- 注意: app の選択肢表示（成功率）は未変更。「裏の抜け道」所持時の「避ける」は実際は自動成功だが、画面には従来の成功率が出る。「通行料」「裏の抜け道」は手帳に入れる手段がまだ無い（M3の詰まり参照）ため、現状ゲームでは発動しにくい。
+
 ## 2026-12-07 の作業（M6）
 - M4 は要判断が未回答のため M6 に着手。README の方針（`bevy::core_pipeline` のカスタムポストプロセスパス）どおり実装。WGSL は `load_internal_asset!` で埋め込み、assets/ は触っていない。
 - 仮置き: 既定は入（`[F3]` で切替）、設定は保存しない、画面の操作ガイドには未記載、周期は物理ピクセル基準（UIスケールで変わらない）。
@@ -75,7 +92,7 @@
 - 修正: 旅の途中の戦闘で、目的地へ即移動して旅が打ち切られていた。ADR-0026 Decision 1 に合わせ、勝利・逃走後は暗転旅画面へ復帰するようにした（最終日の戦闘なら到着画面へ）。
 - core: `SuddenEventCategory::is_hostile`、`TravelSimulation::begin_event_battle` / `finish_event_battle`、`TravelStepOutcome::message` を追加。
 - app: `battle/input.rs` の戦闘終了処理を `leave_battle` にまとめ、旅の途中なら旅へ戻す。
-- 敗北時は従来どおり宿屋へ戻り、旅は打ち切る（運賃は返金しない）。ADRに記述が無いので、違う扱いがよければ指示してほしい。
+- 敗北時は従来どおり宿屋へ戻り、旅は打ち切る。**運賃は返金しない（りひにーが確定、2026-12-07）**。
 - 検証: `cargo test -p glyphfall-core` 85件成功。`cargo check -p glyphfall --all-targets` 成功（app のテストはコンパイル確認のみで未実行）。
 
 ## 2026-12-02 の作業
