@@ -19,8 +19,9 @@ pub use map::{AreaId, TileType, TownMap};
 pub use movement::{try_move_player, Facing, FollowerHistory, MoveOutcome, Position};
 pub use travel::*;
 pub use travel_event::{
-    available_choices, choice_check, resolve_event, CompanionCandidate, CompanionPlacement, EventChoice,
-    EventContext, EventEffect, EventResolution, COMPANION_CANDIDATES,
+    available_choices, choice_check, choice_forecast, resolve_event, ChoiceForecast,
+    CompanionCandidate, CompanionPlacement, EventChoice, EventContext, EventEffect, EventResolution,
+    COMPANION_CANDIDATES,
 };
 
 /// 街・迷宮の探索状態（ADR-0006/0010ほか）。

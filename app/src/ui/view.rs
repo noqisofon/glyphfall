@@ -17,8 +17,10 @@ use crate::{
     TravelState, DEBUG_KEYS, SHOP_ITEMS,
 };
 use bevy::prelude::*;
-use glyphfall_core::skill::{success_chance, SkillSet};
-use glyphfall_core::town::{available_choices, choice_check, COMPANION_CANDIDATES};
+use glyphfall_core::skill::SkillSet;
+use glyphfall_core::town::{
+    available_choices, choice_forecast, ChoiceForecast, COMPANION_CANDIDATES,
+};
 
 pub fn is_dual_split_mode(mode: AppMode, dialogue: &Option<DialogueSession>) -> bool {
     match mode {
@@ -633,7 +635,7 @@ pub fn format_right_window(
     }
 }
 
-/// 突発イベントの選択肢を [1] 戦う ... の形で並べる。技能判定を伴うものは成功値も添える。
+/// 突発イベントの選択肢を [1] 戦う ... の形で並べる。技能判定を伴うものは見通し（成功値か確実か）も添える。
 fn format_event_choices(
     category: SuddenEventCategory,
     candidate_index: usize,
@@ -649,18 +651,23 @@ fn format_event_choices(
         .enumerate()
         .map(|(i, choice)| {
             let mut line = format!("[{}] {}", i + 1, choice.label(category));
-            if let Some(spec) = choice_check(category, *choice, candidate_index) {
-                let b = success_chance(&spec, skills, &inv.topics);
-                line.push_str(&format!(
-                    "  ({}判定 成功率{}%{})",
-                    spec.skill.label(),
-                    b.chance,
-                    if b.matched_phrases.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" / 関連フレーズ{}件", b.matched_phrases.len())
-                    }
-                ));
+            match choice_forecast(category, *choice, candidate_index, inv, skills) {
+                Some(ChoiceForecast::Certain { skill }) => {
+                    line.push_str(&format!("  ({}判定なし 確実に成功)", skill.label()));
+                }
+                Some(ChoiceForecast::Roll { skill, breakdown }) => {
+                    line.push_str(&format!(
+                        "  ({}判定 成功率{}%{})",
+                        skill.label(),
+                        breakdown.chance,
+                        if breakdown.matched_phrases.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" / 関連フレーズ{}件", breakdown.matched_phrases.len())
+                        }
+                    ));
+                }
+                None => {}
             }
             line
         })

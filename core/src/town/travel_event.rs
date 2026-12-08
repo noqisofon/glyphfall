@@ -7,7 +7,10 @@
 use super::dialogue::GUILD_LICENSE_ITEM;
 use crate::event::SuddenEventCategory;
 use crate::party::{Influence, MentalState, PartyMember, Personality, PlayerInventory};
-use crate::skill::{resolve_check, CheckResult, CheckSpec, Difficulty, SkillKind, SkillSet};
+use crate::skill::{
+    resolve_check, success_chance, ChanceBreakdown, CheckResult, CheckSpec, Difficulty, SkillKind,
+    SkillSet,
+};
 use rand::Rng;
 
 // ── 仮値の定数 ───────────────────────────────────────────
@@ -208,6 +211,66 @@ pub fn choice_check(
     }
 }
 
+// ── 事前の見通し ─────────────────────────────────────────
+
+/// 技能判定を伴う選択肢の見通し（選ぶ前の画面表示に使う）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChoiceForecast {
+    /// ちしきがあるので、出目に関係なく成功する。
+    Certain { skill: SkillKind },
+    /// 出目で決まる。
+    Roll {
+        skill: SkillKind,
+        breakdown: ChanceBreakdown,
+    },
+}
+
+/// 選択肢の見通しを返す。技能判定を伴わない選択肢は `None`。
+pub fn choice_forecast(
+    category: SuddenEventCategory,
+    choice: EventChoice,
+    candidate_index: usize,
+    inventory: &PlayerInventory,
+    skills: &SkillSet,
+) -> Option<ChoiceForecast> {
+    let spec = choice_check(category, choice, candidate_index)?;
+    let skill = spec.skill;
+    Some(
+        if succeeds_without_roll(category, choice, candidate_index, inventory) {
+            ChoiceForecast::Certain { skill }
+        } else {
+            ChoiceForecast::Roll {
+                skill,
+                breakdown: success_chance(&spec, skills, &inventory.topics),
+            }
+        },
+    )
+}
+
+/// ちしき（フレーズ所持）によって、判定なしで成功するか。表示と解決で共通に使う。
+fn succeeds_without_roll(
+    category: SuddenEventCategory,
+    choice: EventChoice,
+    candidate_index: usize,
+    inventory: &PlayerInventory,
+) -> bool {
+    match (category, choice) {
+        (SuddenEventCategory::Bandit, EventChoice::Avoid) => {
+            inventory.has_topic(BANDIT_SHORTCUT_PHRASE)
+        }
+        (SuddenEventCategory::PotentialCompanion, EventChoice::Recruit) => {
+            let candidate = COMPANION_CANDIDATES[candidate_index % COMPANION_CANDIDATES.len()];
+            known_phrase_count(candidate.related_phrases, inventory) >= COMPANION_AUTO_JOIN_PHRASES
+        }
+        _ => false,
+    }
+}
+
+/// `phrases` のうち手帳にある件数。
+fn known_phrase_count(phrases: &[&str], inventory: &PlayerInventory) -> usize {
+    phrases.iter().filter(|p| inventory.has_topic(p)).count()
+}
+
 // ── 解決 ─────────────────────────────────────────────────
 
 /// 仲間の加入先。
@@ -321,7 +384,7 @@ pub fn resolve_event<R: Rng>(
             }
         }
         (SuddenEventCategory::Bandit, EventChoice::Avoid)
-            if ctx.inventory.has_topic(BANDIT_SHORTCUT_PHRASE) =>
+            if succeeds_without_roll(category, choice, candidate_index, ctx.inventory) =>
         {
             EventResolution {
                 message: "「裏の抜け道」を知っていた。山賊に気づかれる前に脇道へ逃げ込み、やり過ごした。"
@@ -353,12 +416,9 @@ pub fn resolve_event<R: Rng>(
         (SuddenEventCategory::PotentialCompanion, EventChoice::Recruit) => {
             let candidate = COMPANION_CANDIDATES[candidate_index % COMPANION_CANDIDATES.len()];
             let spec = candidate.recruit_check();
-            let known = candidate
-                .related_phrases
-                .iter()
-                .filter(|p| ctx.inventory.has_topic(p))
-                .count();
-            let auto_join = known >= COMPANION_AUTO_JOIN_PHRASES;
+            let known = known_phrase_count(candidate.related_phrases, ctx.inventory);
+            let auto_join =
+                succeeds_without_roll(category, choice, candidate_index, ctx.inventory);
             let result = resolve_check(&spec, ctx.skills, &ctx.inventory.topics, rng);
             let detail = if auto_join {
                 format!("共通の話題を{known}件知っていた。")
@@ -900,6 +960,47 @@ mod tests {
             .unwrap();
             assert!(matches!(r.effect, EventEffect::CompanionJoins { .. }));
         }
+    }
+
+    fn forecast(
+        category: SuddenEventCategory,
+        choice: EventChoice,
+        topics: &[&str],
+    ) -> Option<ChoiceForecast> {
+        choice_forecast(
+            category,
+            choice,
+            0,
+            &inv_with(0, topics),
+            &SkillSet::default(),
+        )
+    }
+
+    #[test]
+    fn forecast_is_certain_only_when_knowledge_skips_the_roll() {
+        use SuddenEventCategory::*;
+        assert!(matches!(
+            forecast(Bandit, EventChoice::Avoid, &[BANDIT_SHORTCUT_PHRASE]),
+            Some(ChoiceForecast::Certain { .. })
+        ));
+        // 交渉は「裏の抜け道」を持っていても出目で決まる
+        assert!(matches!(
+            forecast(Bandit, EventChoice::Negotiate, &[BANDIT_SHORTCUT_PHRASE]),
+            Some(ChoiceForecast::Roll { .. })
+        ));
+        // 仲間の勧誘は関連フレーズ2件では出目、3件で確実
+        let two = ["冒険者ギルド", "封魔の迷宮"];
+        assert!(matches!(
+            forecast(PotentialCompanion, EventChoice::Recruit, &two),
+            Some(ChoiceForecast::Roll { .. })
+        ));
+        let three = ["冒険者ギルド", "冒険者ギルド免許", "封魔の迷宮"];
+        assert!(matches!(
+            forecast(PotentialCompanion, EventChoice::Recruit, &three),
+            Some(ChoiceForecast::Certain { .. })
+        ));
+        // 判定の無い選択肢には見通しが無い
+        assert_eq!(forecast(Bandit, EventChoice::Fight, &[]), None);
     }
 
     #[test]
