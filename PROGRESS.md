@@ -18,6 +18,10 @@
 - 手元で `cargo run -p glyphfall` し、`[F2]` で3種の枠が切れ目なく表示されるか確認する。
 - 手元で `cargo test -p glyphfall` を実行し、戦闘→旅復帰のテスト2件を確認する（夜間はBevyのビルドを避けるため未実行）。
 
+## 2026-12-12 の作業
+- M4 の要判断は未回答（ADR-0025/0027 は Proposed のまま、master・Issue・コミットコメントにも更新なし）。設計判断なしで進められる作業が無いため新規実装なし。
+- 検証: `cargo test -p glyphfall-core` 120件成功。
+
 ## 2026-12-11 の作業
 - M4 の要判断は未回答（ADR-0025/0027 は Proposed のまま、master・Issue にも更新なし）。設計判断なしで進められる作業が無いため新規実装なし。
 - 検証: `cargo test -p glyphfall-core` 120件成功、`cargo clippy -p glyphfall-core` 警告なし。
