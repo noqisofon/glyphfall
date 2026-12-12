@@ -446,6 +446,9 @@ impl TravelSimulation {
 
     /// 発生中のイベントが敵対的なら戦闘待ちにして true を返す（ADR-0026）。
     /// それ以外（イベント未発生・非敵対イベント）では何もせず false を返す。
+    ///
+    /// ゲーム本体の戦闘突入は [`Self::apply_event_resolution`]（`EventEffect::StartBattle`）が正。
+    /// これは選択肢を経ずに戦闘待ちへ入るための近道で、現在はテスト（core・app）からのみ使う。
     pub fn begin_event_battle(&mut self) -> bool {
         let hostile = self.phase == TravelPhase::EncounterEvent
             && self

@@ -759,6 +759,9 @@ pub fn handle_travel_input(
                     match sim.apply_event_resolution(&resolution) {
                         // 戦闘へ。旅の状態は保持し、終了後は暗転旅画面へ復帰する（ADR-0026）
                         None => {
+                            // 旅の戦闘は街の魔物シンボルと無関係。勝利時の
+                            // clear_defeated_monster() が出発地の地図を書き換えないよう念のため外す
+                            town.last_encounter_pos = None;
                             *mode = AppMode::Battle;
                             dialogue_res.0 = None;
                             msg_events.send(ShowMessage(resolution.message));
@@ -928,7 +931,8 @@ mod tests {
         let inv = app.world().resource::<PlayerInventoryRes>();
         assert_eq!(inv.gold, 130);
         assert_eq!(inv.reputation, 1);
-        assert!(!inv.has_item("やくそう") || inv.items.iter().filter(|i| *i == "やくそう").count() == 0);
+        // 初期のやくそう1個を使い切っている
+        assert_eq!(inv.items.iter().filter(|i| *i == "やくそう").count(), 0);
     }
 
     #[test]

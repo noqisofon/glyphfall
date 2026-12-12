@@ -419,13 +419,14 @@ pub fn resolve_event<R: Rng>(
             let known = known_phrase_count(candidate.related_phrases, ctx.inventory);
             let auto_join =
                 succeeds_without_roll(category, choice, candidate_index, ctx.inventory);
-            let result = resolve_check(&spec, ctx.skills, &ctx.inventory.topics, rng);
-            let detail = if auto_join {
-                format!("共通の話題を{known}件知っていた。")
-            } else {
-                describe_check(&spec, &result)
+            // 判定なしで加入するときは乱数を消費しない（シード固定時の出目をずらさないため）
+            let rolled = (!auto_join)
+                .then(|| resolve_check(&spec, ctx.skills, &ctx.inventory.topics, rng));
+            let detail = match &rolled {
+                None => format!("共通の話題を{known}件知っていた。"),
+                Some(result) => describe_check(&spec, result),
             };
-            if auto_join || result.success {
+            if rolled.as_ref().is_none_or(|result| result.success) {
                 let placement = if ctx.party_len < PARTY_CAPACITY {
                     CompanionPlacement::Party
                 } else {
@@ -960,6 +961,28 @@ mod tests {
             .unwrap();
             assert!(matches!(r.effect, EventEffect::CompanionJoins { .. }));
         }
+    }
+
+    #[test]
+    fn auto_recruit_does_not_consume_rng() {
+        use rand::RngCore;
+        let skills = SkillSet::default();
+        let mut i = inv_with(0, &["冒険者ギルド", "冒険者ギルド免許", "封魔の迷宮"]);
+        let mut ctx = EventContext {
+            inventory: &mut i,
+            skills: &skills,
+            party_len: 2,
+        };
+        let mut rng = StdRng::seed_from_u64(7);
+        resolve_event(
+            SuddenEventCategory::PotentialCompanion,
+            EventChoice::Recruit,
+            0,
+            &mut ctx,
+            &mut rng,
+        )
+        .unwrap();
+        assert_eq!(rng.next_u64(), StdRng::seed_from_u64(7).next_u64());
     }
 
     fn forecast(
