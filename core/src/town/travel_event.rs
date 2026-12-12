@@ -365,15 +365,23 @@ pub fn resolve_event<R: Rng>(
                 };
                 let toll = base.min(ctx.inventory.gold).max(0);
                 ctx.inventory.gold -= toll;
-                let note = if known {
-                    "「通行料」の相場を知っていたので値切れた。"
+                // 所持金0Gでも交渉は成功しうる（仕様。りひにー確認 2026-12-12）。文言だけ変える
+                let message = if toll == 0 {
+                    format!(
+                        "{detail}\n交渉が通った。奪うものがないと見て、山賊は舌打ちして道を空けた。"
+                    )
                 } else {
-                    ""
+                    let note = if known {
+                        "「通行料」の相場を知っていたので値切れた。"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{detail}\n交渉が通った。{note}通行料として{toll}Gを渡すと、山賊たちは道を空けた。"
+                    )
                 };
                 EventResolution {
-                    message: format!(
-                        "{detail}\n交渉が通った。{note}通行料として{toll}Gを渡すと、山賊たちは道を空けた。"
-                    ),
+                    message,
                     effect: EventEffect::Continue { extra_days: 0 },
                 }
             } else {
@@ -694,6 +702,28 @@ mod tests {
                 return;
             }
             assert_eq!(i.gold, 10); // 失敗は無料
+        }
+        panic!("成功する種が見つからない");
+    }
+
+    #[test]
+    fn penniless_negotiation_succeeds_with_own_message() {
+        for seed in 0..200 {
+            let mut i = inv(0);
+            let r = resolve(
+                SuddenEventCategory::Bandit,
+                EventChoice::Negotiate,
+                &mut i,
+                4,
+                seed,
+            )
+            .unwrap();
+            if matches!(r.effect, EventEffect::Continue { .. }) {
+                assert_eq!(i.gold, 0);
+                assert!(r.message.contains("奪うものがない"), "{}", r.message);
+                assert!(!r.message.contains("0Gを渡す"), "{}", r.message);
+                return;
+            }
         }
         panic!("成功する種が見つからない");
     }
