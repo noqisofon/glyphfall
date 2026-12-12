@@ -1,7 +1,10 @@
 pub mod animation;
+pub mod box_chars;
+pub mod scanline;
 pub mod view;
 
 pub use animation::*;
+pub use box_chars::{BoxPart, BoxStyle};
 pub use view::*;
 
 use crate::{
@@ -15,18 +18,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use view::{format_left_window, format_right_window, format_status_header};
 
-// ─────────────────────────────────────────────
-// 罫線文字セット（単線）
-// ─────────────────────────────────────────────
-pub mod box_chars {
-    pub const TOP_LEFT: char = '┌';
-    pub const TOP_RIGHT: char = '┐';
-    pub const BOTTOM_LEFT: char = '└';
-    pub const BOTTOM_RIGHT: char = '┘';
-    pub const HORIZONTAL: char = '─';
-    pub const VERTICAL: char = '│';
-}
-
 // ターミナル風パレット
 pub mod palette {
     use bevy::prelude::Color;
@@ -38,8 +29,16 @@ pub mod palette {
 }
 
 // フォント設定
-pub const FONT_PATH: &str = "fonts/BizinGothic-Regular.ttf";
+pub const FONT_PATH: &str = box_chars::BIZIN_FONT_PATH;
 pub const CELL_PX: f32 = 19.5;
+
+/// 現在選ばれている枠の罫線の種類（[F2]で切り替え）。
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct BoxStyleRes(pub BoxStyle);
+
+/// 枠を構成する1セル。罫線の種類が変わったら字形を差し替える。
+#[derive(Component, Clone, Copy, Debug)]
+pub struct BoxBorderCell(pub BoxPart);
 
 #[derive(Component)]
 pub struct TypewriterMessage {
@@ -487,24 +486,7 @@ pub fn spawn_box_border(
 ) {
     for row in 0..outer_rows {
         for col in 0..outer_cols {
-            let is_top = row == 0;
-            let is_bottom = row == outer_rows - 1;
-            let is_left = col == 0;
-            let is_right = col == outer_cols - 1;
-
-            let ch = match (is_top, is_bottom, is_left, is_right) {
-                (true, _, true, _) => Some(box_chars::TOP_LEFT),
-                (true, _, _, true) => Some(box_chars::TOP_RIGHT),
-                (_, true, true, _) => Some(box_chars::BOTTOM_LEFT),
-                (_, true, _, true) => Some(box_chars::BOTTOM_RIGHT),
-                (true, false, false, false) => Some(box_chars::HORIZONTAL),
-                (false, true, false, false) => Some(box_chars::HORIZONTAL),
-                (false, false, true, false) => Some(box_chars::VERTICAL),
-                (false, false, false, true) => Some(box_chars::VERTICAL),
-                _ => None,
-            };
-
-            if let Some(c) = ch {
+            if let Some(part) = BoxPart::at(col, row, outer_cols, outer_rows) {
                 grid.spawn((
                     Node {
                         grid_column: GridPlacement::start((col + 1) as i16),
@@ -513,16 +495,36 @@ pub fn spawn_box_border(
                         align_items: AlignItems::Center,
                         ..default()
                     },
-                    Text::new(c.to_string()),
+                    // 生成時は単線。選択中の種類は `apply_box_style_system` が反映する。
+                    Text::new(BoxStyle::Single.glyph(part).to_string()),
                     TextFont {
                         font: font.clone(),
                         font_size: CELL_PX,
                         ..default()
                     },
                     TextColor(palette::FRAME),
+                    BoxBorderCell(part),
                 ));
             }
         }
+    }
+}
+
+/// 選択中の罫線の種類を枠セルに反映する。
+/// 種類が切り替わったときと、枠が新しく生成されたときだけ書き換える。
+pub fn apply_box_style_system(
+    style: Res<BoxStyleRes>,
+    asset_server: Res<AssetServer>,
+    added: Query<(), Added<BoxBorderCell>>,
+    mut cells: Query<(&BoxBorderCell, &mut Text, &mut TextFont)>,
+) {
+    if !style.is_changed() && added.is_empty() {
+        return;
+    }
+    let font: Handle<Font> = asset_server.load(style.0.font_path());
+    for (cell, mut text, mut text_font) in &mut cells {
+        *text = Text::new(style.0.glyph(cell.0).to_string());
+        text_font.font = font.clone();
     }
 }
 

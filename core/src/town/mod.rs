@@ -5,6 +5,7 @@ pub mod interact;
 pub mod map;
 pub mod movement;
 pub mod travel;
+pub mod travel_event;
 
 pub use dialogue::{
     DialogueLearnStage, DialoguePartner, DialogueSession, DialogueStage, ItemGrant, KnowledgeEntry,
@@ -17,6 +18,11 @@ pub use interact::{CommandKind, InteractOutcome, TargetKind};
 pub use map::{AreaId, TileType, TownMap};
 pub use movement::{try_move_player, Facing, FollowerHistory, MoveOutcome, Position};
 pub use travel::*;
+pub use travel_event::{
+    available_choices, choice_check, choice_forecast, resolve_event, ChoiceForecast,
+    CompanionCandidate, CompanionPlacement, EventChoice, EventContext, EventEffect, EventResolution,
+    COMPANION_CANDIDATES,
+};
 
 /// 街・迷宮の探索状態（ADR-0006/0010ほか）。
 ///

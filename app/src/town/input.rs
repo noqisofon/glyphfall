@@ -3,8 +3,11 @@ use super::{
     QuerySubject, QuestionType, TownStateRes, TravelPhase, TravelPosture, TravelSimulation,
     TravelStepOutcome, TravelTransport, SHOP_ITEMS,
 };
-use crate::event::{SuddenEventCategory, SuddenEventHistoryRes, SuddenEventRegistryRes};
-use crate::party::{PlayerInventoryRes, CURRENCY_UNIT};
+use crate::event::{SuddenEventHistoryRes, SuddenEventRegistryRes};
+use crate::party::{PlayerInventoryRes, ReserveRosterRes, TravelSkillsRes, CURRENCY_UNIT};
+use glyphfall_core::town::{
+    available_choices, resolve_event, CompanionPlacement, EventContext, EventEffect,
+};
 use crate::{ActiveDialogue, DEBUG_KEYS};
 use crate::{AppMode, CommandMenuStage, CommandMenuState, PartyStateRes, ShowMessage, TravelState};
 use bevy::prelude::*;
@@ -599,6 +602,9 @@ pub fn handle_travel_input(
     mut town: ResMut<TownStateRes>,
     mut travel_state: ResMut<TravelState>,
     mut inv: ResMut<PlayerInventoryRes>,
+    skills: Res<TravelSkillsRes>,
+    mut party: ResMut<PartyStateRes>,
+    mut reserve: ResMut<ReserveRosterRes>,
     event_registry: Res<SuddenEventRegistryRes>,
     mut event_history: ResMut<SuddenEventHistoryRes>,
     mut dialogue_res: ResMut<ActiveDialogue>,
@@ -719,35 +725,49 @@ pub fn handle_travel_input(
             }
         }
         TravelPhase::EncounterEvent => {
-            // [Space] または [Enter]: イベント解決 / 戦闘突入
-            if keyboard.just_pressed(KeyCode::Space) || keyboard.just_pressed(KeyCode::Enter) {
-                let category = sim.pending_event.as_ref().map(|e| e.category);
-                match category {
-                    Some(SuddenEventCategory::Bandit) | Some(SuddenEventCategory::WildAnimal) => {
-                        // 目的地の街へ切り替えてから戦闘へ突入
-                        let dest = sim.plan.destination;
-                        let spawn = sim.spawn_pos;
-                        town.switch_area(dest, spawn, &mut rng);
-                        *mode = AppMode::Battle;
-                        dialogue_res.0 = None;
-                        reset_sim = true;
-                        msg_events.send(ShowMessage(
-                            "魔物・山賊が襲いかかってきた！ 武器を構えろ！".into(),
-                        ));
+            // 選択肢が複数なら [1][2][3]、1つなら [Space]/[Enter]（ADR-0004 追記）
+            let category = sim.pending_event.map(|e| e.category);
+            let choices = category.map(available_choices).unwrap_or(&[]);
+            let picked = match choices {
+                [only] => (keyboard.just_pressed(KeyCode::Space)
+                    || keyboard.just_pressed(KeyCode::Enter))
+                .then_some(*only),
+                _ => [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
+                    .iter()
+                    .zip(choices)
+                    .find(|(key, _)| keyboard.just_pressed(**key))
+                    .map(|(_, choice)| *choice),
+            };
+
+            if let (Some(category), Some(choice)) = (category, picked) {
+                let mut ctx = EventContext {
+                    inventory: &mut inv.0,
+                    skills: &skills.0,
+                    party_len: party.members.len(),
+                };
+                if let Some(resolution) =
+                    resolve_event(category, choice, sim.event_candidate, &mut ctx, &mut rng)
+                {
+                    if let EventEffect::CompanionJoins { member, placement } =
+                        resolution.effect.clone()
+                    {
+                        match placement {
+                            CompanionPlacement::Party => party.members.push(member),
+                            CompanionPlacement::Reserve => reserve.members.push(member),
+                        }
                     }
-                    _ => {
-                        // その他のイベントを解決して旅程再開
-                        let outcome = sim.resolve_event_and_continue();
-                        match outcome {
-                            TravelStepOutcome::Continued { message, .. } => {
-                                msg_events.send(ShowMessage(message));
-                            }
-                            TravelStepOutcome::Arrived { message, .. } => {
-                                msg_events.send(ShowMessage(message));
-                            }
-                            TravelStepOutcome::EventOccurred { message, .. } => {
-                                msg_events.send(ShowMessage(message));
-                            }
+                    match sim.apply_event_resolution(&resolution) {
+                        // 戦闘へ。旅の状態は保持し、終了後は暗転旅画面へ復帰する（ADR-0026）
+                        None => {
+                            // 旅の戦闘は街の魔物シンボルと無関係。勝利時の
+                            // clear_defeated_monster() が出発地の地図を書き換えないよう念のため外す
+                            town.last_encounter_pos = None;
+                            *mode = AppMode::Battle;
+                            dialogue_res.0 = None;
+                            msg_events.send(ShowMessage(resolution.message));
+                        }
+                        Some(outcome) => {
+                            msg_events.send(ShowMessage(outcome.message().to_string()));
                         }
                     }
                 }
@@ -779,6 +799,7 @@ mod tests {
     use super::*;
     use crate::party::PlayerInventory;
     use crate::town::{AreaId, TownState};
+    use glyphfall_core::skill::SkillSet;
     use crate::Position;
 
     fn create_test_travel_app() -> App {
@@ -806,6 +827,13 @@ mod tests {
             ..Default::default()
         };
         app.insert_resource(PlayerInventoryRes(inv));
+        app.init_resource::<TravelSkillsRes>();
+        app.init_resource::<ReserveRosterRes>();
+        app.insert_resource(PartyStateRes(glyphfall_core::party::PartyState {
+            selected_index: 0,
+            debug_mode: false,
+            members: vec![crate::party::PartyMember::new_player("テスト旅人")],
+        }));
         // イベント抽選をスキップさせるため空のレジストリを用意
         app.insert_resource(SuddenEventRegistryRes(
             glyphfall_core::event::SuddenEventRegistry { events: Vec::new() },
@@ -828,6 +856,83 @@ mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset_all();
+    }
+
+    fn put_event(app: &mut App, category: glyphfall_core::event::SuddenEventCategory) {
+        let mut travel = app.world_mut().resource_mut::<TravelState>();
+        let sim = travel.sim.as_mut().unwrap();
+        sim.start_travel();
+        sim.phase = TravelPhase::EncounterEvent;
+        sim.pending_event = Some(glyphfall_core::event::SuddenEventTriggered {
+            id: "test",
+            category,
+            message: "テスト",
+        });
+    }
+
+    /// 山賊の [1] 戦う で戦闘に入り、旅の状態は保持される。
+    #[test]
+    fn test_bandit_fight_choice_enters_battle() {
+        use glyphfall_core::event::SuddenEventCategory;
+        let mut app = create_test_travel_app();
+        put_event(&mut app, SuddenEventCategory::Bandit);
+
+        press_key(&mut app, KeyCode::Digit1);
+
+        assert_eq!(*app.world().resource::<AppMode>(), AppMode::Battle);
+        let travel = app.world().resource::<TravelState>();
+        assert!(travel.sim.as_ref().unwrap().awaiting_battle);
+    }
+
+    /// 選択肢が複数あるイベントは [Space] では進まない。
+    #[test]
+    fn test_multi_choice_event_ignores_space() {
+        use glyphfall_core::event::SuddenEventCategory;
+        let mut app = create_test_travel_app();
+        put_event(&mut app, SuddenEventCategory::DyingTraveler);
+
+        press_key(&mut app, KeyCode::Space);
+
+        let travel = app.world().resource::<TravelState>();
+        assert_eq!(travel.sim.as_ref().unwrap().phase, TravelPhase::EncounterEvent);
+    }
+
+    /// 天候急変は [Space] で所要日数が1日増えて旅が続く。
+    #[test]
+    fn test_weather_event_adds_a_day() {
+        use glyphfall_core::event::SuddenEventCategory;
+        let mut app = create_test_travel_app();
+        put_event(&mut app, SuddenEventCategory::WeatherShift);
+        let before = app
+            .world()
+            .resource::<TravelState>()
+            .sim
+            .as_ref()
+            .unwrap()
+            .total_days;
+
+        press_key(&mut app, KeyCode::Space);
+
+        let travel = app.world().resource::<TravelState>();
+        let sim = travel.sim.as_ref().unwrap();
+        assert_eq!(sim.phase, TravelPhase::Traveling);
+        assert_eq!(sim.total_days, before + 1);
+    }
+
+    /// 行き倒れを [1] 助ける と、やくそうを1つ使って礼金と評判を得る。
+    #[test]
+    fn test_helping_dying_traveler_pays_back() {
+        use glyphfall_core::event::SuddenEventCategory;
+        let mut app = create_test_travel_app();
+        put_event(&mut app, SuddenEventCategory::DyingTraveler);
+
+        press_key(&mut app, KeyCode::Digit1);
+
+        let inv = app.world().resource::<PlayerInventoryRes>();
+        assert_eq!(inv.gold, 130);
+        assert_eq!(inv.reputation, 1);
+        // 初期のやくそう1個を使い切っている
+        assert_eq!(inv.items.iter().filter(|i| *i == "やくそう").count(), 0);
     }
 
     #[test]
@@ -984,7 +1089,7 @@ mod tests {
             assert_eq!(sim.phase, TravelPhase::Arrived);
 
             let inv = app.world().resource::<PlayerInventoryRes>();
-            let center_display = crate::ui::format_travel_center_display(travel, inv);
+            let center_display = crate::ui::format_travel_center_display(travel, inv, &SkillSet::default());
             // 旅が終わるまでメッセージログ（第1日目〜第3日目、および到着メッセージ）が画面に残っていること
             assert!(center_display.contains("第1日目"));
             assert!(center_display.contains("第2日目"));

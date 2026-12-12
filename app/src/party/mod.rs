@@ -21,3 +21,8 @@ newtype_resource!(
     glyphfall_core::party::PlayerInventory,
     default
 );
+newtype_resource!(
+    TravelSkillsRes,
+    glyphfall_core::skill::SkillSet,
+    default
+);

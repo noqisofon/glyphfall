@@ -109,10 +109,14 @@ fn main() {
             ..default()
         }))
         .insert_resource(ClearColor(palette::BG))
+        .insert_resource(ui::BoxStyleRes::default())
+        .add_plugins(ui::scanline::ScanlinePlugin)
+        .add_systems(Update, ui::scanline::scanline_toggle_system)
         .add_plugins(flow::screens_plugin)
         .insert_resource(AppMode::Town)
         .insert_resource(FrameMode(AppMode::Town))
         .insert_resource(PlayerInventoryRes::default())
+        .insert_resource(party::TravelSkillsRes::default())
         .insert_resource(ActiveDialogue::default())
         .insert_resource(CommandMenuState::default())
         .insert_resource(TravelState::default())
@@ -197,6 +201,7 @@ fn main() {
                     .chain(),
                 (ui::update_message_window, ui::update_town_texture_system),
                 (
+                    ui::apply_box_style_system,
                     ui::update_status_header_system,
                     ui::update_tri_split_windows_system,
                     ui::update_battle_monster_display_system,
@@ -212,13 +217,14 @@ fn main() {
 }
 
 fn spawn_camera(mut commands: Commands) {
-    commands.spawn(Camera2d);
+    commands.spawn((Camera2d, ui::scanline::ScanlineSettings::default()));
 }
 
 fn handle_common_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut party: ResMut<PartyStateRes>,
     mut town: ResMut<TownStateRes>,
+    mut box_style: ResMut<ui::BoxStyleRes>,
     mut msg_events: EventWriter<ShowMessage>,
     mut message_query: Query<(&mut ui::TypewriterMessage, &mut Text), With<ui::MessageTextNode>>,
 ) {
@@ -235,6 +241,11 @@ fn handle_common_input(
         party.debug_mode = !party.debug_mode;
         town.debug_see_all = party.debug_mode;
         town.recompute_fov();
+    }
+
+    // [F2]: 枠の罫線切り替え（単線 → 二重線 → 太線）。会話文を上書きしないよう無言で切り替える
+    if keyboard.just_pressed(KeyCode::F2) {
+        box_style.0 = box_style.0.next();
     }
 
     // [Tab]: 注目する仲間切り替え

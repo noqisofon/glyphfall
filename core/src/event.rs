@@ -19,6 +19,13 @@ pub enum SuddenEventCategory {
     WeatherShift,
 }
 
+impl SuddenEventCategory {
+    /// 戦闘に突入するイベントかどうか（山賊・野生動物）。
+    pub fn is_hostile(&self) -> bool {
+        matches!(self, Self::Bandit | Self::WildAnimal)
+    }
+}
+
 /// イベントごとの再発生ルール。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReoccurrenceRule {
@@ -70,14 +77,14 @@ impl SuddenEventRegistry {
                     category: SuddenEventCategory::PotentialCompanion,
                     weight: 0.5,
                     rule: ReoccurrenceRule::OneShot,
-                    message: "旅装の若者が、物言いたげにこちらをじっと見ている……（仲間化はまだ実装されていない）",
+                    message: "旅装の若者が、物言いたげにこちらをじっと見ている……",
                 },
                 SuddenEventDef {
                     id: "dying_traveler",
                     category: SuddenEventCategory::DyingTraveler,
                     weight: 1.0,
                     rule: ReoccurrenceRule::Cooldown(3),
-                    message: "道端に旅人が力尽きて倒れている……（救助はまだ実装されていない）",
+                    message: "道端に旅人が力尽きて倒れている……",
                 },
                 SuddenEventDef {
                     id: "checkpoint",

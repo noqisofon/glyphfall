@@ -2,7 +2,7 @@ use super::{BattlePhase, BattleStateRes};
 use crate::party::{PartyCommand, PlayerBattleAction};
 use crate::{
     AppMode, PartyStateRes, PlayerInventoryRes, PlayerResourceRes, ShowMessage, TownStateRes,
-    DEBUG_KEYS,
+    TravelState, DEBUG_KEYS,
 };
 use bevy::prelude::*;
 use glyphfall_core::party::{PartyMember, PlayerInventory, PlayerSkills};
@@ -13,6 +13,29 @@ use rand::thread_rng;
 
 fn next_alive_member(members: &[PartyMember], start_idx: usize) -> Option<usize> {
     (start_idx..members.len()).find(|&i| members[i].hp > 0)
+}
+
+/// 戦闘終了（勝利・逃走）時の復帰先を決める。
+/// 旅の途中の戦闘なら暗転旅画面へ（ADR-0026）、それ以外は探索へ戻る。
+fn leave_battle(
+    mode: &mut AppMode,
+    travel: &mut TravelState,
+    result: String,
+    explore_message: String,
+    msg_events: &mut EventWriter<ShowMessage>,
+) {
+    if let Some(outcome) = travel
+        .sim
+        .as_mut()
+        .and_then(|sim| sim.finish_event_battle())
+    {
+        travel.step_timer.reset();
+        *mode = AppMode::Travel;
+        msg_events.send(ShowMessage(format!("{}\n{}", result, outcome.message())));
+    } else {
+        *mode = AppMode::Town;
+        msg_events.send(ShowMessage(format!("{}{}", result, explore_message)));
+    }
 }
 
 fn start_turn_resolution(
@@ -56,6 +79,7 @@ pub fn handle_battle_input(
     player: Res<PlayerResourceRes>,
     mut battle: ResMut<BattleStateRes>,
     mut town: ResMut<TownStateRes>,
+    mut travel: ResMut<TravelState>,
     mut msg_events: EventWriter<ShowMessage>,
 ) {
     let mut rng = thread_rng();
@@ -64,14 +88,16 @@ pub fn handle_battle_input(
     // 全快・宿屋帰還として処理するため、ここでは横取りしない。
     let is_defeat = matches!(battle.phase, BattlePhase::Defeat);
     if DEBUG_KEYS && !is_defeat && keyboard.just_pressed(KeyCode::KeyB) {
-        *mode = AppMode::Town;
         town.last_encounter_pos = None;
         battle.reset_turn_commands(party.members.len());
         let area_name = town.current_area.name();
-        msg_events.send(ShowMessage(format!(
-            "戦闘を離脱し、{}へ戻った。\n[WASD]で歩き回れる。",
-            area_name
-        )));
+        leave_battle(
+            &mut mode,
+            &mut travel,
+            "戦闘を離脱した。".into(),
+            format!("\n{}へ戻った。\n[WASD]で歩き回れる。", area_name),
+            &mut msg_events,
+        );
         return;
     }
 
@@ -196,12 +222,17 @@ pub fn handle_battle_input(
                     let mon_name = battle.current_monster().name.clone();
                     battle.next_monster(party.members.len());
                     town.clear_defeated_monster();
-                    *mode = AppMode::Town;
                     let area_name = town.current_area.name();
-                    msg_events.send(ShowMessage(format!(
-                        "魔物【{}】を撃破した！\n戦闘に勝利し、{}の探索に戻った。\n[WASD]で歩き回れる。",
-                        mon_name, area_name
-                    )));
+                    leave_battle(
+                        &mut mode,
+                        &mut travel,
+                        format!("魔物【{}】を撃破した！", mon_name),
+                        format!(
+                            "\n戦闘に勝利し、{}の探索に戻った。\n[WASD]で歩き回れる。",
+                            area_name
+                        ),
+                        &mut msg_events,
+                    );
                     return;
                 }
                 if current_step.player_defeated {
@@ -212,14 +243,16 @@ pub fn handle_battle_input(
                     return;
                 }
                 if current_step.flee_success {
-                    *mode = AppMode::Town;
                     town.last_encounter_pos = None;
                     battle.reset_turn_commands(party.members.len());
                     let area_name = town.current_area.name();
-                    msg_events.send(ShowMessage(format!(
-                        "脱出に成功し、{}の安全な場所へ逃げ戻った！",
-                        area_name
-                    )));
+                    leave_battle(
+                        &mut mode,
+                        &mut travel,
+                        "脱出に成功した！".into(),
+                        format!("\n{}の安全な場所へ逃げ戻った。", area_name),
+                        &mut msg_events,
+                    );
                     return;
                 }
 
@@ -245,12 +278,17 @@ pub fn handle_battle_input(
                         let mon_name = battle.current_monster().name.clone();
                         battle.next_monster(party.members.len());
                         town.clear_defeated_monster();
-                        *mode = AppMode::Town;
                         let area_name = town.current_area.name();
-                        msg_events.send(ShowMessage(format!(
-                            "魔物【{}】を撃破した！\n戦闘に勝利し、{}の探索に戻った。\n[WASD]で歩き回れる。",
-                            mon_name, area_name
-                        )));
+                        leave_battle(
+                            &mut mode,
+                            &mut travel,
+                            format!("魔物【{}】を撃破した！", mon_name),
+                            format!(
+                                "\n戦闘に勝利し、{}の探索に戻った。\n[WASD]で歩き回れる。",
+                                area_name
+                            ),
+                            &mut msg_events,
+                        );
                     } else if party.members[0].hp <= 0 {
                         battle.phase = BattlePhase::Defeat;
                         msg_events.send(ShowMessage(
@@ -277,6 +315,8 @@ pub fn handle_battle_input(
                     m.mp = m.max_mp;
                 }
                 town.last_encounter_pos = None;
+                // 旅の途中で敗れた場合、その旅は打ち切る
+                travel.sim = None;
                 // 王都アルカンの宿屋前 (3, 4) に帰還
                 town.switch_area(
                     crate::AreaId::Town,
@@ -321,6 +361,7 @@ mod tests {
         let mut battle = BattleState::new(create_default_monsters());
         battle.phase = BattlePhase::Defeat;
         app.insert_resource(BattleStateRes(battle));
+        app.insert_resource(TravelState::default());
         app.world_mut().resource_mut::<PartyStateRes>().members[0].hp = 0;
         app.add_event::<ShowMessage>();
         app.add_systems(Update, handle_battle_input);
@@ -417,5 +458,65 @@ mod tests {
         press(&mut app, KeyCode::Digit2); // みをまもる
         press(&mut app, KeyCode::Digit1); // 仲間: たたかう → ターン解決
         assert_eq!(herbs(&app), 1);
+    }
+
+    /// 旅の途中の戦闘中の状態を作る
+    fn travel_battle_app() -> App {
+        use crate::event::SuddenEventCategory;
+        use crate::town::{TravelPhase, TravelSimulation};
+        use glyphfall_core::event::SuddenEventTriggered;
+
+        let mut app = command_app();
+        let mut sim = TravelSimulation::default();
+        sim.start_travel();
+        sim.phase = TravelPhase::EncounterEvent;
+        sim.pending_event = Some(SuddenEventTriggered {
+            id: "test",
+            category: SuddenEventCategory::Bandit,
+            message: "山賊",
+        });
+        assert!(sim.begin_event_battle());
+        app.world_mut().resource_mut::<TravelState>().sim = Some(sim);
+        app
+    }
+
+    /// 旅の途中の戦闘に勝つと、暗転旅画面へ復帰する（ADR-0026）。
+    #[test]
+    fn victory_during_travel_returns_to_travel() {
+        use crate::town::TravelPhase;
+
+        let mut app = travel_battle_app();
+        {
+            let mut battle = app.world_mut().resource_mut::<BattleStateRes>();
+            let hp = battle.current_monster().max_hp;
+            battle.current_monster_mut().take_damage(hp);
+            battle.turn_steps = vec![glyphfall_core::battle::BattleStep {
+                message: "とどめ".into(),
+                monster_damage: None,
+                member_damage: None,
+                member_heal: None,
+                monster_defeated: true,
+                player_defeated: false,
+                flee_success: false,
+            }];
+            battle.phase = BattlePhase::TurnResolving { step_cursor: 0 };
+        }
+        press(&mut app, KeyCode::Space);
+
+        assert_eq!(*app.world().resource::<AppMode>(), AppMode::Travel);
+        let sim = app.world().resource::<TravelState>().sim.as_ref().unwrap();
+        assert_eq!(sim.phase, TravelPhase::Traveling);
+        assert_eq!(sim.current_day, 2);
+    }
+
+    /// 旅の途中で敗北した場合は旅を打ち切り、宿屋へ戻る。
+    #[test]
+    fn defeat_during_travel_abandons_journey() {
+        let mut app = travel_battle_app();
+        app.world_mut().resource_mut::<BattleStateRes>().phase = BattlePhase::Defeat;
+        press(&mut app, KeyCode::Space);
+
+        assert_eq!(*app.world().resource::<AppMode>(), AppMode::Town);
+        assert!(app.world().resource::<TravelState>().sim.is_none());
     }
 }
