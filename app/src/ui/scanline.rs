@@ -12,12 +12,9 @@ use bevy::{
     ecs::query::QueryItem,
     prelude::*,
     render::{
-        extract_component::{
-            ComponentUniforms, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
-        },
+        extract_component::{ComponentUniforms, ExtractComponentPlugin, UniformComponentPlugin},
         render_graph::{
-            NodeRunError, RenderGraphApp, RenderGraphContext, RenderLabel, ViewNode,
-            ViewNodeRunner,
+            NodeRunError, RenderGraphApp, RenderGraphContext, RenderLabel, ViewNode, ViewNodeRunner,
         },
         render_resource::{
             binding_types::{sampler, texture_2d, uniform_buffer},
@@ -39,15 +36,26 @@ pub const DEFAULT_PERIOD: f32 = 3.0;
 /// 既定の周辺減光。
 pub const DEFAULT_VIGNETTE: f32 = 0.35;
 
-/// カメラに付けるスキャンラインの設定。`intensity` が 0 なら何もしない。
-#[derive(Component, Clone, Copy, Debug, ExtractComponent, ShaderType)]
-#[allow(dead_code)] // ShaderType の派生が生成する補助関数への警告を抑える
-pub struct ScanlineSettings {
-    pub intensity: f32,
-    pub period: f32,
-    pub vignette: f32,
-    pub _padding: f32,
+// ShaderType の派生は構造体の外に補助関数 `check` を生成し、未使用の警告が出る。
+// 構造体に付けた allow は届かないので、モジュールに閉じ込めて抑える。
+mod settings {
+    #![allow(dead_code)]
+
+    use bevy::{
+        prelude::*,
+        render::{extract_component::ExtractComponent, render_resource::ShaderType},
+    };
+
+    /// カメラに付けるスキャンラインの設定。`intensity` が 0 なら何もしない。
+    #[derive(Component, Clone, Copy, Debug, ExtractComponent, ShaderType)]
+    pub struct ScanlineSettings {
+        pub intensity: f32,
+        pub period: f32,
+        pub vignette: f32,
+        pub _padding: f32,
+    }
 }
+pub use settings::ScanlineSettings;
 
 impl Default for ScanlineSettings {
     fn default() -> Self {
@@ -127,8 +135,7 @@ impl ViewNode for ScanlineNode {
     ) -> Result<(), NodeRunError> {
         let pipeline = world.resource::<ScanlinePipeline>();
         let pipeline_cache = world.resource::<PipelineCache>();
-        let Some(render_pipeline) = pipeline_cache.get_render_pipeline(pipeline.pipeline_id)
-        else {
+        let Some(render_pipeline) = pipeline_cache.get_render_pipeline(pipeline.pipeline_id) else {
             return Ok(());
         };
         let settings_uniforms = world.resource::<ComponentUniforms<ScanlineSettings>>();

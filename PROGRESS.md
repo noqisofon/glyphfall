@@ -17,6 +17,11 @@
 - りひにーが手元で旅の山賊戦を確認する: (1) 勝利後に暗転旅画面へ戻り日数が1日進む (2) 逃走後も同様に戻る (3) 戦闘の魔物が出発地の街に引っ張られない。
 - 手元で `cargo run -p glyphfall` し、`[F2]` で3種の枠が切れ目なく表示されるか確認する。
 
+## 2026-12-15 の作業
+- M4 の未決は未回答（ADR-0025/0027 は Proposed のまま、Issue・PR にも回答なし）。
+- M6 で残っていた app の警告4件を解消した（`ScanlineSettings` の `ShaderType` 派生による未使用警告。構造体を内側のモジュールに移して抑止。挙動は変えていない）。
+- 検証: `cargo test -p glyphfall-core` 126件成功、`cargo clippy -p glyphfall-core --all-targets` 警告なし、`cargo check -p glyphfall --all-targets` 成功（警告なし）。app のテストはビルドが時間内に終わらず打ち切り（未実行）。
+
 ## 2026-12-13 の作業
 - PR #27 が master にマージされていた（作業ブランチは削除されていたので、最新の master から作り直した）。
 - M4 の未決は未回答（ADR-0025/0027 は Proposed のまま、PR・Issue にも回答なし）。設計判断なしで進められるマイルストーン作業が無いため新規実装なし。
