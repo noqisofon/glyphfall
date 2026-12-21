@@ -309,6 +309,16 @@ fn get_tile_pixels(tile: TileType, area: AreaId) -> [Pixel; 256] {
             overlay_sprite(&mut base, &chars.knight_commander.get_sprite(0, 0));
             base
         }
+        TileType::NpcClient => {
+            let mut base = floor_tile;
+            overlay_sprite(&mut base, &chars.slacker.get_sprite(0, 0));
+            base
+        }
+        TileType::NpcRecipient => {
+            let mut base = floor_tile;
+            overlay_sprite(&mut base, &chars.villager.get_sprite(0, 0));
+            base
+        }
         TileType::MonsterSymbol => {
             let mut base = floor_tile;
             overlay_sprite(&mut base, &chars.monster.get_sprite(0, 0));

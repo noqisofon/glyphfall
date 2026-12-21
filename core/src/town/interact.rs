@@ -70,7 +70,9 @@ pub fn classify_tile(tile: Option<TileType>) -> TargetKind {
             | TileType::NpcVillager
             | TileType::NpcSuspicious
             | TileType::NpcCheckpointGuard
-            | TileType::NpcKnightCommander,
+            | TileType::NpcKnightCommander
+            | TileType::NpcClient
+            | TileType::NpcRecipient,
         ) => TargetKind::Npc,
         Some(_) => TargetKind::Object,
     }
@@ -98,6 +100,8 @@ pub enum InteractOutcome {
 const SIGN_TEXT_TOWN: &str = "【王都アルカン・案内看板】\n北西: 宿屋[H]・酒場[T]  北東: 道具屋[S]\n南西: 貧民街裏路地     南東: 地下迷宮封鎖地区";
 const SIGN_TEXT_VILLAGE: &str =
     "【すずかけ村・案内看板】\n西: のどかな農家・畑    東: 街道への出入口\n中央: 村の古井戸と広場";
+const SIGN_TEXT_BERG: &str =
+    "【峠向こうの都市ベルク・案内看板】\n西: 峠道（王都アルカン方面）\n東: 鍛冶場";
 const SIGN_TEXT_DUNGEON: &str = "風化した古い警告板だ。\n『深層へ進む者よ、引き返す勇気を持て』";
 
 /// Zメニューでコマンドと方向が確定した後の判定本体。
@@ -165,10 +169,17 @@ fn resolve_examine(
         TileType::NpcKnightCommander => {
             InteractOutcome::Message("騎士団長が腕を組み、厳しい目で辺りを見渡している。".into())
         }
+        TileType::NpcClient => {
+            InteractOutcome::Message("行商の商人が荷車の積み荷を数えている。".into())
+        }
+        TileType::NpcRecipient => {
+            InteractOutcome::Message("鍛冶屋が黙々と槌を振るっている。".into())
+        }
         TileType::Sign => {
             let msg = match area {
                 AreaId::Town => SIGN_TEXT_TOWN,
                 AreaId::Village => SIGN_TEXT_VILLAGE,
+                AreaId::PassCity => SIGN_TEXT_BERG,
                 _ => SIGN_TEXT_DUNGEON,
             };
             InteractOutcome::Message(msg.into())
@@ -208,7 +219,7 @@ fn resolve_examine(
 }
 
 /// 話しかけられるタイルと、その会話相手の対応表。
-const TALK_PARTNERS: [(TileType, DialoguePartner); 8] = [
+const TALK_PARTNERS: [(TileType, DialoguePartner); 10] = [
     (TileType::Inn, DialoguePartner::Inn),
     (TileType::Tavern, DialoguePartner::Tavern),
     (TileType::Shop, DialoguePartner::Shop),
@@ -223,6 +234,8 @@ const TALK_PARTNERS: [(TileType, DialoguePartner); 8] = [
         TileType::NpcKnightCommander,
         DialoguePartner::KnightCommander,
     ),
+    (TileType::NpcClient, DialoguePartner::Client),
+    (TileType::NpcRecipient, DialoguePartner::Recipient),
 ];
 
 fn resolve_talk(tile: Option<TileType>) -> InteractOutcome {

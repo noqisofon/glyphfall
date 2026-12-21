@@ -2,6 +2,10 @@
 pub const CHECKPOINT_GUARD_POS: (i32, i32) = (44, 5);
 /// 王都アルカン・封鎖された地下区画の奥にいる騎士団長の位置
 pub const KNIGHT_COMMANDER_POS: (i32, i32) = (43, 10);
+/// 王都アルカン・届け物を頼む商人の位置
+pub const CLIENT_POS: (i32, i32) = (25, 7);
+/// 峠向こうの都市ベルク・届け先の鍛冶屋の位置
+pub const RECIPIENT_POS: (i32, i32) = (30, 5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AreaId {
@@ -14,6 +18,8 @@ pub enum AreaId {
     DungeonB5F,
     DungeonB6F,
     Village,
+    /// 峠を越えた先の都市（届け物クエストの届け先。名前は仮）
+    PassCity,
 }
 
 /// 封魔の地下迷宮の最深階（B6F）。これより深い階層は現状未実装で、
@@ -31,6 +37,7 @@ impl AreaId {
             AreaId::DungeonB5F => "封魔の地下迷宮 B5F",
             AreaId::DungeonB6F => "封魔の地下迷宮 B6F",
             AreaId::Village => "近郊の村・すずかけ村",
+            AreaId::PassCity => "峠向こうの都市・ベルク",
         }
     }
 
@@ -43,7 +50,7 @@ impl AreaId {
             AreaId::DungeonB4F => Some(4),
             AreaId::DungeonB5F => Some(5),
             AreaId::DungeonB6F => Some(6),
-            AreaId::Town | AreaId::Village => None,
+            AreaId::Town | AreaId::Village | AreaId::PassCity => None,
         }
     }
 
@@ -83,6 +90,10 @@ pub enum TileType {
     NpcCheckpointGuard,
     /// ★★騎士団団長（ADR-0028）
     NpcKnightCommander,
+    /// 届け物を頼む商人
+    NpcClient,
+    /// 届け物を受け取る鍛冶屋
+    NpcRecipient,
     /// 旅シミュレーション(ADR-0004)への入り口。接触すると移動姿勢選択（ADR-0013の
     /// 発生エンジンを介した道中ロール）を経て別の町・村へ移動する。単純な移動では
     /// 通過できない（`is_walkable`はfalse）。
@@ -119,6 +130,8 @@ impl TileType {
             TileType::NpcSuspicious => '?',
             TileType::NpcCheckpointGuard => 'W',
             TileType::NpcKnightCommander => 'K',
+            TileType::NpcClient => 'A',
+            TileType::NpcRecipient => 'B',
             TileType::RoadExit => '=',
             TileType::DungeonWall => '▓',
             TileType::DungeonFloor => '·',
@@ -284,6 +297,9 @@ impl TownMap {
         map.set(15, 2, TileType::NpcVillager);
         map.set(25, 10, TileType::NpcVillager);
 
+        // 中央広場の行商人（届け物の依頼人）
+        map.set(CLIENT_POS.0, CLIENT_POS.1, TileType::NpcClient);
+
         // 西側の街道口：ここへ向かって移動すると旅シミュレーション（ADR-0004/0013）を開始する
         map.set(0, 6, TileType::RoadExit);
 
@@ -338,6 +354,37 @@ impl TownMap {
         map.set(23, 8, TileType::Sign);
         map.set(15, 8, TileType::NpcVillager);
         map.set(30, 4, TileType::NpcVillager);
+
+        map
+    }
+
+    /// 峠向こうの都市ベルクの地上マップ（届け物クエストの最小の目的地）。
+    /// テクスチャサイズを揃えるため 46×13 で生成する。
+    pub fn create_berg_city() -> Self {
+        let width = 46;
+        let height = 13;
+        let mut map = Self::new(width, height, TileType::Floor);
+
+        // 外壁
+        for x in 0..width as i32 {
+            map.set(x, 0, TileType::Wall);
+            map.set(x, height as i32 - 1, TileType::Wall);
+        }
+        for y in 0..height as i32 {
+            map.set(0, y, TileType::Wall);
+            map.set(width as i32 - 1, y, TileType::Wall);
+        }
+
+        // 西側の街道口：峠を越えて王都へ戻る
+        map.set(0, 6, TileType::RoadExit);
+
+        // 石造りの家並み
+        for x in 8..=16 {
+            map.set(x, 3, TileType::Wall);
+            map.set(x, 9, TileType::Wall);
+        }
+        map.set(RECIPIENT_POS.0, RECIPIENT_POS.1, TileType::NpcRecipient);
+        map.set(20, 8, TileType::Sign);
 
         map
     }
@@ -428,6 +475,21 @@ mod tests {
         let from_spawn = reachable(&map, (20, 5));
         assert!(from_spawn.contains(&(41, 11)), "階段へ行けること");
         assert_npc_blocks_no_route(&map, KNIGHT_COMMANDER_POS, (20, 5));
+    }
+
+    #[test]
+    fn test_quest_npcs_are_placed_without_blocking_routes() {
+        let arkan = TownMap::create_arkan_capital();
+        assert_eq!(arkan.get(CLIENT_POS.0, CLIENT_POS.1), Some(TileType::NpcClient));
+        assert_npc_blocks_no_route(&arkan, CLIENT_POS, (20, 5));
+
+        let berg = TownMap::create_berg_city();
+        assert_eq!(
+            berg.get(RECIPIENT_POS.0, RECIPIENT_POS.1),
+            Some(TileType::NpcRecipient)
+        );
+        assert_eq!(berg.get(0, 6), Some(TileType::RoadExit));
+        assert_npc_blocks_no_route(&berg, RECIPIENT_POS, (1, 6));
     }
 
     #[test]

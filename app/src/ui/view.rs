@@ -10,8 +10,8 @@ use crate::{
         CURRENCY_UNIT,
     },
     town::{
-        DialogueSession, DialogueStage, TargetKind, TownState, TownStateRes, TravelPhase, INN_COST,
-        QUESTION_TYPES,
+        AreaId, DialogueSession, DialogueStage, TargetKind, TownState, TownStateRes, TravelPhase,
+        TravelPlan, TravelTransport, INN_COST, QUESTION_TYPES,
     },
     ActiveDialogue, AppMode, CommandKind, CommandMenuStage, CommandMenuState, PlayerInventoryRes,
     TravelState, DEBUG_KEYS, SHOP_ITEMS,
@@ -19,7 +19,7 @@ use crate::{
 use bevy::prelude::*;
 use glyphfall_core::skill::SkillSet;
 use glyphfall_core::town::{
-    available_choices, choice_forecast, ChoiceForecast, COMPANION_CANDIDATES,
+    available_choices, choice_forecast, destinations_from, ChoiceForecast, COMPANION_CANDIDATES,
 };
 
 pub fn is_dual_split_mode(mode: AppMode, dialogue: &Option<DialogueSession>) -> bool {
@@ -280,7 +280,7 @@ pub fn format_status_header(
             if let Some(sim) = &travel.sim {
                 match sim.phase {
                     TravelPhase::ChoosingDestination => {
-                        header.push_str("操作: [1/Enter]すずかけ村を選択 | [Esc]街へ戻る");
+                        header.push_str("操作: [数字]行き先を選択 | [Esc]街へ戻る");
                     }
                     TravelPhase::ChoosingPosture => {
                         header.push_str("操作: [1]慎重に | [2]普通に | [3]大胆に | [Esc]戻る");
@@ -502,8 +502,15 @@ pub fn format_left_window(
                 match sim.phase {
                     TravelPhase::ChoosingDestination => {
                         format!(
-                            "【旅の計画 1/3】\n行き先を選択\n\n[1] すずかけ村\n\n所持金:\n {}{}",
-                            inv.gold, CURRENCY_UNIT
+                            "【旅の計画 1/3】\n行き先を選択\n\n{}\n\n所持金:\n {}{}",
+                            destinations_from(sim.plan.from_area)
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (area, _))| format!("[{}] {}", i + 1, short_name(*area)))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            inv.gold,
+                            CURRENCY_UNIT
                         )
                     }
                     TravelPhase::ChoosingPosture => {
@@ -675,6 +682,11 @@ fn format_event_choices(
         .join("\n")
 }
 
+/// 「近郊の村・すずかけ村」→「すずかけ村」のように、行き先一覧用の短い名前にする
+fn short_name(area: AreaId) -> &'static str {
+    area.name().rsplit('・').next().unwrap_or(area.name())
+}
+
 pub fn format_travel_center_display(
     travel: &TravelState,
     inv: &PlayerInventory,
@@ -686,12 +698,28 @@ pub fn format_travel_center_display(
     };
 
     match sim.phase {
-        TravelPhase::ChoosingDestination => "【 街道口：旅の計画 (1/3: 行き先の選択) 】\n\n\
-             街の外へと続く街道の分岐点に立った。\n\
-             案内標識が風に揺れている。どの地を目指しますか？\n\n\
-             [1] すずかけ村 （街道を北東へ抜けた先にある素朴な農村）\n\n\
-             [Esc] 街へ引き返す"
-            .to_string(),
+        TravelPhase::ChoosingDestination => {
+            let list = destinations_from(sim.plan.from_area)
+                .iter()
+                .enumerate()
+                .map(|(i, (area, _))| {
+                    let note = match area {
+                        AreaId::Village => "街道を北東へ抜けた先にある素朴な農村",
+                        AreaId::PassCity => "峠を越えた先の鍛冶の都市。山賊が出る",
+                        _ => "街道を戻り、王都へ",
+                    };
+                    format!("[{}] {} （{}）", i + 1, short_name(*area), note)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "【 街道口：旅の計画 (1/3: 行き先の選択) 】\n\n\
+                 街の外へと続く街道の分岐点に立った。\n\
+                 案内標識が風に揺れている。どの地を目指しますか？\n\n\
+                 {list}\n\n\
+                 [Esc] 街へ引き返す"
+            )
+        }
         TravelPhase::ChoosingPosture => {
             format!(
                 "【 街道口：旅の計画 (2/3: 移動姿勢の選択) 】\n\n\
@@ -707,16 +735,32 @@ pub fn format_travel_center_display(
             )
         }
         TravelPhase::ChoosingTransport => {
-            let foot_label = "[1] 徒歩でゆく     (費用:  0 G / 基準: 3日)";
+            let days = |transport| {
+                TravelPlan {
+                    transport,
+                    ..sim.plan.clone()
+                }
+                .calculate_total_days()
+            };
+            let foot_label = format!(
+                "[1] 徒歩でゆく     (費用:  0 G / 所要: {}日)",
+                days(TravelTransport::Foot)
+            );
             let horse_label = if inv.gold >= 40 {
-                "[2] 馬を駆る       (費用: 40 G / 基準: 1日)"
+                format!(
+                    "[2] 馬を駆る       (費用: 40 G / 所要: {}日)",
+                    days(TravelTransport::Horse)
+                )
             } else {
-                "[2] 馬を駆る       (費用: 40 G - 資金不足)"
+                "[2] 馬を駆る       (費用: 40 G - 資金不足)".to_string()
             };
             let carriage_label = if inv.gold >= 80 {
-                "[3] 乗合馬車に乗る (費用: 80 G / 基準: 2日)"
+                format!(
+                    "[3] 乗合馬車に乗る (費用: 80 G / 所要: {}日)",
+                    days(TravelTransport::Carriage)
+                )
             } else {
-                "[3] 乗合馬車に乗る (費用: 80 G - 資金不足)"
+                "[3] 乗合馬車に乗る (費用: 80 G - 資金不足)".to_string()
             };
 
             format!(

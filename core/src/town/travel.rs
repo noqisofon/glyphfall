@@ -116,6 +116,22 @@ impl TravelTransport {
     }
 }
 
+/// 峠を越える道で増える所要日数（仮値）
+pub const PASS_EXTRA_DAYS: u32 = 2;
+/// 峠の山賊の台詞
+pub const PASS_AMBUSH_MESSAGE: &str = "峠の隘路で、待ち伏せていた山賊が行く手をふさいだ！";
+
+/// 区域から旅立てる行き先と到着位置。先頭から [1][2] に割り当てる。
+pub fn destinations_from(area: AreaId) -> &'static [(AreaId, Position)] {
+    match area {
+        AreaId::Town => &[
+            (AreaId::Village, Position { x: 44, y: 6 }),
+            (AreaId::PassCity, Position { x: 1, y: 6 }),
+        ],
+        _ => &[(AreaId::Town, Position { x: 1, y: 6 })],
+    }
+}
+
 /// 旅の計画
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TravelPlan {
@@ -156,9 +172,17 @@ impl TravelPlan {
         (self.posture.base_probability() * self.transport.encounter_multiplier()).clamp(0.0, 1.0)
     }
 
+    /// 峠を越える道かどうか（行き帰りとも）
+    pub fn crosses_pass(&self) -> bool {
+        self.from_area == AreaId::PassCity || self.destination == AreaId::PassCity
+    }
+
     /// 姿勢と手段から総所要日数を算出
     pub fn calculate_total_days(&self) -> u32 {
-        let base = self.transport.base_days();
+        let mut base = self.transport.base_days();
+        if self.crosses_pass() {
+            base += PASS_EXTRA_DAYS;
+        }
         match self.posture {
             TravelPosture::Cautious => base,
             TravelPosture::Normal => base,
@@ -220,6 +244,8 @@ pub struct TravelSimulation {
     pub event_candidate: usize,
     /// 突発イベント起因の戦闘中かどうか。戦闘終了後に旅へ復帰するための目印（ADR-0026）
     pub awaiting_battle: bool,
+    /// この旅で峠の山賊がもう現れたか
+    pub pass_ambush_done: bool,
     /// 旅計画UIの選択中カーソル
     pub selected_index: usize,
 }
@@ -261,6 +287,7 @@ impl TravelSimulation {
             pending_event: None,
             event_candidate: 0,
             awaiting_battle: false,
+            pass_ambush_done: false,
             selected_index: 0,
         }
     }
@@ -310,6 +337,7 @@ impl TravelSimulation {
         self.log_history.clear();
         self.pending_event = None;
         self.awaiting_battle = false;
+        self.pass_ambush_done = false;
 
         let msg = self.generate_day_scenery(1);
         self.current_message = msg.clone();
@@ -324,9 +352,22 @@ impl TravelSimulation {
         history: &mut SuddenEventHistory,
         rng: &mut R,
     ) -> TravelStepOutcome {
-        // 突発イベントの抽選
-        let triggered =
-            try_trigger_sudden_event(registry, history, self.plan.encounter_probability(), rng);
+        // 峠向こうへ向かう旅は、中日に必ず山賊が出る（抽選より優先。帰り道は抽選のみ）
+        let pass_day = self.plan.calculate_total_days().div_ceil(2);
+        let triggered = if self.plan.destination == AreaId::PassCity
+            && !self.pass_ambush_done
+            && self.current_day >= pass_day
+        {
+            self.pass_ambush_done = true;
+            Some(SuddenEventTriggered {
+                id: "pass_ambush",
+                category: SuddenEventCategory::Bandit,
+                message: PASS_AMBUSH_MESSAGE,
+            })
+        } else {
+            // 突発イベントの抽選
+            try_trigger_sudden_event(registry, history, self.plan.encounter_probability(), rng)
+        };
 
         if let Some(event) = triggered {
             let body = if event.category == SuddenEventCategory::PotentialCompanion {
@@ -506,6 +547,57 @@ mod tests {
     use crate::event::{ReoccurrenceRule, SuddenEventCategory, SuddenEventDef};
     use rand::rngs::StdRng;
     use rand::SeedableRng;
+
+    #[test]
+    fn test_pass_route_always_meets_bandits_once() {
+        let empty = SuddenEventRegistry { events: Vec::new() };
+        for transport in TravelTransport::ALL {
+            for posture in TravelPosture::ALL {
+                let mut sim = TravelSimulation {
+                    plan: TravelPlan::new(AreaId::Town, AreaId::PassCity, posture, transport),
+                    ..Default::default()
+                };
+                sim.start_travel();
+                let mut history = SuddenEventHistory::default();
+                let mut rng = StdRng::seed_from_u64(1);
+                let mut ambushes = 0;
+                while sim.phase != TravelPhase::Arrived {
+                    let outcome = sim.advance_day(&empty, &mut history, &mut rng);
+                    if let TravelStepOutcome::EventOccurred { event, .. } = outcome {
+                        assert_eq!(event.id, "pass_ambush");
+                        ambushes += 1;
+                        assert!(sim.begin_event_battle());
+                        sim.finish_event_battle().expect("旅へ復帰する");
+                    }
+                }
+                assert_eq!(ambushes, 1, "{transport:?} {posture:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_pass_route_takes_longer_and_return_has_no_forced_ambush() {
+        let plan = TravelPlan::new(
+            AreaId::PassCity,
+            AreaId::Town,
+            TravelPosture::Normal,
+            TravelTransport::Foot,
+        );
+        assert_eq!(plan.calculate_total_days(), 3 + PASS_EXTRA_DAYS);
+
+        let mut sim = TravelSimulation {
+            plan,
+            ..Default::default()
+        };
+        sim.start_travel();
+        let empty = SuddenEventRegistry { events: Vec::new() };
+        let mut history = SuddenEventHistory::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        while sim.phase != TravelPhase::Arrived {
+            let outcome = sim.advance_day(&empty, &mut history, &mut rng);
+            assert!(!matches!(outcome, TravelStepOutcome::EventOccurred { .. }));
+        }
+    }
 
     #[test]
     fn test_travel_simulation_phase_transitions() {

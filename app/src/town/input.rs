@@ -6,7 +6,8 @@ use super::{
 use crate::event::{SuddenEventHistoryRes, SuddenEventRegistryRes};
 use crate::party::{PlayerInventoryRes, ReserveRosterRes, TravelSkillsRes, CURRENCY_UNIT};
 use glyphfall_core::town::{
-    available_choices, resolve_event, CompanionPlacement, EventContext, EventEffect,
+    available_choices, destinations_from, resolve_event, CompanionPlacement, EventContext,
+    EventEffect,
 };
 use crate::{ActiveDialogue, DEBUG_KEYS};
 use crate::{AppMode, CommandMenuStage, CommandMenuState, PartyStateRes, ShowMessage, TravelState};
@@ -80,10 +81,9 @@ pub fn handle_town_input(
                 travel_state.spawn_pos = spawn_pos;
                 travel_state.sim = Some(TravelSimulation::new(from_area, destination, spawn_pos));
                 *mode = AppMode::Travel;
-                msg_events.send(ShowMessage(format!(
-                    "{}へ続く街道口に立った。\n旅の計画を立ててください。",
-                    destination.name()
-                )));
+                msg_events.send(ShowMessage(
+                    "街道口に立った。\n旅の計画を立ててください。".into(),
+                ));
             }
         }
     }
@@ -627,8 +627,18 @@ pub fn handle_travel_input(
 
     match sim.phase {
         TravelPhase::ChoosingDestination => {
-            // [1] または [Enter]: すずかけ村を選択して移動姿勢選択へ
-            if keyboard.just_pressed(KeyCode::Digit1) || keyboard.just_pressed(KeyCode::Enter) {
+            // [1][2]: 行き先を選んで移動姿勢選択へ（[Enter] は先頭）
+            let picked = if keyboard.just_pressed(KeyCode::Digit1)
+                || keyboard.just_pressed(KeyCode::Enter)
+            {
+                Some(0)
+            } else if keyboard.just_pressed(KeyCode::Digit2) {
+                Some(1)
+            } else {
+                None
+            };
+            let choices = destinations_from(sim.plan.from_area);
+            if let Some(&(destination, spawn_pos)) = picked.and_then(|i| choices.get(i)) {
                 sim.select_destination(destination, spawn_pos);
                 msg_events.send(ShowMessage(format!(
                     "{}へ向かう旅を計画します。\n移動姿勢を選択してください。",
@@ -934,6 +944,16 @@ mod tests {
         assert_eq!(inv.reputation, 1);
         // 初期のやくそう1個を使い切っている
         assert_eq!(inv.items.iter().filter(|i| *i == "やくそう").count(), 0);
+    }
+
+    #[test]
+    fn test_second_destination_is_the_city_beyond_the_pass() {
+        let mut app = create_test_travel_app();
+        press_key(&mut app, KeyCode::Digit2);
+        let travel = app.world().resource::<TravelState>();
+        let sim = travel.sim.as_ref().unwrap();
+        assert_eq!(sim.phase, TravelPhase::ChoosingPosture);
+        assert_eq!(sim.plan.destination, AreaId::PassCity);
     }
 
     #[test]

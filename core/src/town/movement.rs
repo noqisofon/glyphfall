@@ -161,7 +161,7 @@ pub fn try_move_player(
                     }
                 }
                 // 村には地下迷宮への階段は存在しない（到達不能なタイルのため実質デッドコード）。
-                AreaId::Village => MoveOutcome::Blocked { message: None },
+                AreaId::Village | AreaId::PassCity => MoveOutcome::Blocked { message: None },
             }
         }
         TileType::StairsUp => match current_area {
@@ -186,7 +186,7 @@ pub fn try_move_player(
                     message: format!("階段を上り、一つ浅い【{}】へ戻った。", prev_area.name()),
                 }
             }
-            AreaId::Town | AreaId::Village => MoveOutcome::Blocked {
+            AreaId::Town | AreaId::Village | AreaId::PassCity => MoveOutcome::Blocked {
                 message: Some("見上げるような高い塔の扉は固く閉ざされている。".into()),
             },
         },
@@ -195,7 +195,7 @@ pub fn try_move_player(
                 destination: AreaId::Village,
                 spawn_pos: Position { x: 44, y: 6 },
             },
-            AreaId::Village => MoveOutcome::RequestTravel {
+            AreaId::Village | AreaId::PassCity => MoveOutcome::RequestTravel {
                 destination: AreaId::Town,
                 spawn_pos: Position { x: 1, y: 6 },
             },
@@ -237,6 +237,7 @@ pub fn try_move_player(
         TileType::NpcSuspicious => MoveOutcome::Blocked { message: None },
         TileType::NpcCheckpointGuard => MoveOutcome::Blocked { message: None },
         TileType::NpcKnightCommander => MoveOutcome::Blocked { message: None },
+        TileType::NpcClient | TileType::NpcRecipient => MoveOutcome::Blocked { message: None },
         TileType::Wall => MoveOutcome::Blocked {
             message: Some("頑丈な石壁だ。進むことはできない。".into()),
         },

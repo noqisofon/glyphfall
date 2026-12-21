@@ -10,6 +10,7 @@ pub mod travel_event;
 pub use dialogue::{
     DialogueLearnStage, DialoguePartner, DialogueSession, DialogueStage, ItemGrant, KnowledgeEntry,
     KnowledgeResponse, LearnableSpan, QueryOutcome, QuerySubject, QuestionType,
+    DELIVERY_PARCEL_ITEM, DELIVERY_RECEIPT_ITEM, DELIVERY_REWARD_GOLD, DELIVERY_TOPIC,
     GUARD_REQUEST_TOPIC, GUILD_LICENSE_ITEM, INN_COST, KNOWLEDGE_ENTRIES, QUESTION_TYPES,
     REFERRAL_LETTER_ITEM, SHOP_ITEMS,
 };
@@ -97,6 +98,7 @@ impl TownState {
             | AreaId::DungeonB5F
             | AreaId::DungeonB6F => TownMap::create_dungeon_floor(rng),
             AreaId::Village => TownMap::create_suzukake_village(),
+            AreaId::PassCity => TownMap::create_berg_city(),
         };
         self.player_pos = spawn_pos;
         self.followers.reset(spawn_pos);

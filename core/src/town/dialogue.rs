@@ -12,6 +12,17 @@ pub const REFERRAL_LETTER_ITEM: &str = "衛兵の紹介状";
 /// 衛兵に尋ねると免許が発行される話題名（Scenario000）
 pub const GUARD_REQUEST_TOPIC: &str = "衛兵の依頼";
 
+/// 届け物クエストの話題名（依頼人の台詞から覚える）
+pub const DELIVERY_TOPIC: &str = "届け物";
+/// 届け物クエストで預かる荷
+pub const DELIVERY_PARCEL_ITEM: &str = "商人の小包";
+/// 届け終えた証。所持していれば依頼は完了済み
+pub const DELIVERY_RECEIPT_ITEM: &str = "受取証";
+/// 届け物の報酬（仮値）
+pub const DELIVERY_REWARD_GOLD: i32 = 150;
+/// 届け物を終えたときの評判の増分（仮値）
+pub const DELIVERY_REPUTATION: i32 = 1;
+
 /// 話題ノードの種別（ADR-0028）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopicKind {
@@ -146,6 +157,8 @@ pub enum DialoguePartner {
     Suspicious,
     CheckpointGuard, // マンティコア関所の番人
     KnightCommander, // ★★騎士団団長
+    Client,          // 届け物を頼む商人
+    Recipient,       // 届け先の鍛冶屋（峠向こうの都市）
 }
 
 impl DialoguePartner {
@@ -159,6 +172,8 @@ impl DialoguePartner {
             DialoguePartner::Suspicious => "裏通りの怪しい男",
             DialoguePartner::CheckpointGuard => "関所の番人",
             DialoguePartner::KnightCommander => "騎士団団長",
+            DialoguePartner::Client => "行商の商人",
+            DialoguePartner::Recipient => "ベルクの鍛冶屋",
         }
     }
 
@@ -202,7 +217,67 @@ const ASK_ANY: &[QuestionType] = &[
 
 /// 騎士団長への謁見に至る聞き込みチェーン（番人 → 衛兵 → 紹介状）。
 /// 先に一致した行が使われるため、前提条件のある行を前に置く。
-pub const KNOWLEDGE_ENTRIES: [KnowledgeEntry; 4] = [
+pub const KNOWLEDGE_ENTRIES: [KnowledgeEntry; 10] = [
+    // 届け物クエスト: 依頼人。先の行ほど進んだ状態
+    KnowledgeEntry {
+        partner: DialoguePartner::Client,
+        topics: &[DELIVERY_TOPIC],
+        questions: ASK_ANY,
+        requires_item: Some(DELIVERY_RECEIPT_ITEM),
+        text: "商人「無事に届いたそうだな。恩に着るよ」",
+        learn_words: &[],
+        grant: None,
+    },
+    KnowledgeEntry {
+        partner: DialoguePartner::Client,
+        topics: &[DELIVERY_TOPIC],
+        questions: ASK_ANY,
+        requires_item: Some(DELIVERY_PARCEL_ITEM),
+        text: "商人「小包はベルクの鍛冶屋へ。峠には山賊が出るから気をつけな」",
+        learn_words: &[],
+        grant: None,
+    },
+    KnowledgeEntry {
+        partner: DialoguePartner::Client,
+        topics: &[DELIVERY_TOPIC],
+        questions: ASK_ANY,
+        requires_item: None,
+        text: "商人「この小包をベルクの鍛冶屋へ頼む。街道口から峠を越えるんだ。\n峠には山賊が出るぞ。礼は向こうで受け取ってくれ」",
+        learn_words: &[],
+        // 小包は`ask_query_granting`で渡す
+        grant: None,
+    },
+    // 届け物クエスト: 届け先
+    KnowledgeEntry {
+        partner: DialoguePartner::Recipient,
+        topics: &[DELIVERY_TOPIC],
+        questions: ASK_ANY,
+        requires_item: Some(DELIVERY_RECEIPT_ITEM),
+        text: "鍛冶屋「荷はもう受け取ったぞ。帰り道も気をつけろ」",
+        learn_words: &[],
+        grant: None,
+    },
+    KnowledgeEntry {
+        partner: DialoguePartner::Recipient,
+        topics: &[DELIVERY_TOPIC],
+        questions: ASK_ANY,
+        requires_item: Some(DELIVERY_PARCEL_ITEM),
+        text: "鍛冶屋「おお、待ってた荷だ！ よく峠を越えてきたな」",
+        learn_words: &[],
+        grant: Some(ItemGrant {
+            item: DELIVERY_RECEIPT_ITEM,
+            notice: "小包を渡し、【受取証】と報酬150Gを受け取った！\n（評判+1）",
+        }),
+    },
+    KnowledgeEntry {
+        partner: DialoguePartner::Recipient,
+        topics: &[DELIVERY_TOPIC],
+        questions: ASK_ANY,
+        requires_item: None,
+        text: "鍛冶屋「届け物？ 手ぶらに見えるがな」",
+        learn_words: &[],
+        grant: None,
+    },
     // 番人にあいさつで下線の付く「この先」を尋ねると、団長への手がかりが得られる
     KnowledgeEntry {
         partner: DialoguePartner::CheckpointGuard,
@@ -450,6 +525,14 @@ impl DialogueSession {
                     "団長「私が★★騎士団の団長だ。貴公に何用か？」",
                     &["★★騎士団"],
                 ),
+            ),
+            DialoguePartner::Client => {
+                let text = "商人「ちょうどいい、峠向こうのベルクへの届け物を\n引き受けてくれる人を探してたんだ」";
+                (text.into(), spans_for(text, &[DELIVERY_TOPIC]))
+            }
+            DialoguePartner::Recipient => (
+                "鍛冶屋「見ない顔だな。峠を越えてきたのか。\n何の用だ？」".into(),
+                Vec::new(),
             ),
         };
 
@@ -889,6 +972,24 @@ impl DialogueSession {
             None
         };
 
+        // 届け物の受注: 依頼人に尋ねた時点で小包を預かる（預かり中・完了後は渡さない）
+        let asked_delivery = self.partner == DialoguePartner::Client
+            && attribute.is_none()
+            && matches!(subject, QuerySubject::Topic { name, .. } if name == DELIVERY_TOPIC);
+        let grant = grant.or_else(|| {
+            if !asked_delivery
+                || inventory.has_item(DELIVERY_PARCEL_ITEM)
+                || inventory.has_item(DELIVERY_RECEIPT_ITEM)
+            {
+                return None;
+            }
+            inventory.add_item(DELIVERY_PARCEL_ITEM);
+            Some(ItemGrant {
+                item: DELIVERY_PARCEL_ITEM,
+                notice: "【商人の小包】を預かった！\n（届け先: 峠向こうの都市ベルクの鍛冶屋）",
+            })
+        });
+
         // 返答表の行が付与するアイテム（紹介状など）。所持済みなら付与しない。
         let grant = grant.or_else(|| {
             let entry = find_knowledge_entry(
@@ -903,6 +1004,11 @@ impl DialogueSession {
                 return None;
             }
             inventory.add_item(table_grant.item);
+            if table_grant.item == DELIVERY_RECEIPT_ITEM {
+                inventory.remove_item(DELIVERY_PARCEL_ITEM);
+                inventory.add_gold(DELIVERY_REWARD_GOLD);
+                inventory.reputation += DELIVERY_REPUTATION;
+            }
             Some(table_grant)
         });
 
@@ -989,6 +1095,50 @@ mod tests {
         member.mp = mp;
         member.max_mp = max_mp;
         member
+    }
+
+    #[test]
+    fn test_delivery_quest_from_request_to_reward() {
+        let mut inv = PlayerInventory::default();
+        let topic = QuerySubject::from_topic_name(DELIVERY_TOPIC);
+        let ask = |partner, inv: &mut PlayerInventory| {
+            DialogueSession::start(partner).ask_query_granting(
+                &topic,
+                None,
+                QuestionType::What,
+                "王都アルカン",
+                inv,
+                0,
+            )
+        };
+
+        // 依頼人の台詞から「届け物」を覚えられる
+        let session = DialogueSession::start(DialoguePartner::Client);
+        assert_eq!(learned_words(&session), vec![DELIVERY_TOPIC.to_string()]);
+
+        // 荷を持たずに届け先を訪ねても何も起きない
+        assert!(ask(DialoguePartner::Recipient, &mut inv).grant.is_none());
+        assert_eq!(inv.gold, 100);
+
+        // 受注。二度尋ねても小包は増えない
+        assert!(ask(DialoguePartner::Client, &mut inv).grant.is_some());
+        assert!(ask(DialoguePartner::Client, &mut inv).grant.is_none());
+        assert_eq!(
+            inv.items.iter().filter(|i| *i == DELIVERY_PARCEL_ITEM).count(),
+            1
+        );
+
+        // 納品して報酬を受け取る
+        assert!(ask(DialoguePartner::Recipient, &mut inv).grant.is_some());
+        assert!(!inv.has_item(DELIVERY_PARCEL_ITEM));
+        assert!(inv.has_item(DELIVERY_RECEIPT_ITEM));
+        assert_eq!(inv.gold, 100 + DELIVERY_REWARD_GOLD);
+        assert_eq!(inv.reputation, DELIVERY_REPUTATION);
+
+        // 完了後は再受注も報酬の二重取りもできない
+        assert!(ask(DialoguePartner::Client, &mut inv).grant.is_none());
+        assert!(ask(DialoguePartner::Recipient, &mut inv).grant.is_none());
+        assert_eq!(inv.gold, 100 + DELIVERY_REWARD_GOLD);
     }
 
     #[test]
