@@ -7,6 +7,7 @@ use crate::{
     town::{DialogueStage, LearnableSpan},
     ActiveDialogue, AppMode, ShowMessage,
 };
+use super::message_queue::{show_queued, MessageQueue, ShowMessageQueue};
 use bevy::prelude::*;
 
 pub fn typewriter_tick(
@@ -135,11 +136,12 @@ pub fn dialogue_underline_tick(
         .then(|| dialogue_res.0.as_ref())
         .flatten();
 
-    // 本文の後ろに通知を連結したメッセージもあるため、前方一致で判定する
+    // メッセージ欄が会話の本文そのものを出しているときだけ描く（ADR-0029）。
+    // 通知など別のメッセージを表示している間は描かない。
     let showing_session_text = session.is_some_and(|session| {
         typewriter_query.iter().any(|t| {
             t.shown_chars >= t.full_text.chars().count()
-                && t.full_text.starts_with(&session.current_text)
+                && t.full_text == session.current_text
         })
     });
 
@@ -214,14 +216,26 @@ pub fn monster_flash_tick(
 
 pub fn update_message_window(
     mut events: EventReader<ShowMessage>,
+    mut queue_events: EventReader<ShowMessageQueue>,
+    mut queue: ResMut<MessageQueue>,
     mut query: Query<(&mut TypewriterMessage, &mut Text), With<MessageTextNode>>,
 ) {
     for event in events.read() {
+        // 新しい表示が優先。残っているキューは捨てる（ADR-0029）
+        queue.clear();
         for (mut type_msg, mut text) in &mut query {
             type_msg.full_text = event.0.clone();
             type_msg.shown_chars = 0;
             type_msg.timer.reset();
             *text = Text::new("");
+        }
+    }
+    for event in queue_events.read() {
+        let Some(first) = queue.begin(event.messages.clone(), event.restore.clone()) else {
+            continue;
+        };
+        for (mut type_msg, mut text) in &mut query {
+            show_queued(&first, &mut type_msg, &mut text);
         }
     }
 }

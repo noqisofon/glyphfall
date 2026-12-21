@@ -225,6 +225,7 @@ pub fn handle_dialogue_input(
     mut dialogue_res: ResMut<ActiveDialogue>,
     town: Option<Res<TownStateRes>>,
     mut msg_events: EventWriter<ShowMessage>,
+    mut queue_events: EventWriter<crate::ui::ShowMessageQueue>,
 ) {
     let stage = dialogue_res.0.as_ref().map(|s| s.stage).unwrap_or_default();
 
@@ -368,17 +369,16 @@ pub fn handle_dialogue_input(
                         rep,
                     );
 
-                    let mut msg = session.current_text.clone();
-
-                    // 会話でアイテムが付与された場合は、返答の後ろに入手通知を続けて
-                    // 1つのメッセージとして表示する（同じフレームで複数送ると
-                    // 最後の1件しか表示されないため）。
+                    // 会話でアイテムが付与された場合は、返答→入手通知の順にキューで1件ずつ見せ、
+                    // 読み終えたら返答を再表示する（連結するとウィンドウからはみ出すため。ADR-0029）。
                     if let Some(grant) = outcome.grant {
-                        msg.push('\n');
-                        msg.push_str(grant.notice);
+                        queue_events.send(crate::ui::ShowMessageQueue {
+                            messages: vec![session.current_text.clone(), grant.notice.to_string()],
+                            restore: Some(session.current_text.clone()),
+                        });
+                    } else {
+                        msg_events.send(ShowMessage(session.current_text.clone()));
                     }
-
-                    msg_events.send(ShowMessage(msg));
                     session.stage = DialogueStage::Talking;
                 }
             }
@@ -841,6 +841,7 @@ mod tests {
         app.init_resource::<SuddenEventHistoryRes>();
         app.insert_resource(ActiveDialogue(None));
         app.add_event::<ShowMessage>();
+        app.add_event::<crate::ui::ShowMessageQueue>();
         app.add_systems(Update, handle_travel_input);
         app
     }
@@ -1116,6 +1117,7 @@ mod tests {
         app.insert_resource(PlayerInventoryRes(inv));
         app.insert_resource(ActiveDialogue(Some(DialogueSession::start(partner))));
         app.add_event::<ShowMessage>();
+        app.add_event::<crate::ui::ShowMessageQueue>();
         app.add_systems(Update, handle_dialogue_input);
         app
     }
@@ -1141,6 +1143,7 @@ mod tests {
             DialoguePartner::Inn,
         ))));
         app.add_event::<ShowMessage>();
+        app.add_event::<crate::ui::ShowMessageQueue>();
         app.add_systems(Update, handle_inn_input);
         app
     }

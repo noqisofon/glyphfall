@@ -364,6 +364,7 @@ mod tests {
         app.insert_resource(TravelState::default());
         app.world_mut().resource_mut::<PartyStateRes>().members[0].hp = 0;
         app.add_event::<ShowMessage>();
+        app.add_event::<crate::ui::ShowMessageQueue>();
         app.add_systems(Update, handle_battle_input);
         app
     }

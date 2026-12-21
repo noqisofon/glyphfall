@@ -173,6 +173,8 @@ fn main() {
             ],
         }))
         .add_event::<ShowMessage>()
+        .add_event::<ui::ShowMessageQueue>()
+        .init_resource::<ui::MessageQueue>()
         .add_systems(Startup, spawn_camera)
         .add_systems(Update, ui::update_ui_scale_system)
         .add_systems(OnEnter(AppScreen::Playing), ui::setup_playing_screen)
@@ -187,19 +189,40 @@ fn main() {
                 // 入力ハンドラは実行順を固定（chain）し、フレーム開始時のモードで
                 // 振り分ける（`FrameMode`参照）。順序が曖昧だと同一フレームのキー入力が
                 // 遷移先ハンドラにも漏れ、実行順次第で挙動が変わってしまう。
+                // 表示待ちのメッセージがあるあいだは、決定キーでの送り以外の入力を受け付けない
+                // （`advance_message_queue` が先頭で判定し、各ハンドラは `message_unlocked` で止める。ADR-0029）
                 (
+                    ui::advance_message_queue,
                     snapshot_frame_mode,
-                    handle_common_input,
-                    town::handle_town_input.run_if(in_mode(AppMode::Town)),
-                    town::handle_interact_input.run_if(in_mode(AppMode::Interact)),
-                    town::handle_dialogue_input.run_if(in_mode(AppMode::Dialogue)),
-                    town::handle_shop_input.run_if(in_mode(AppMode::Shop)),
-                    town::handle_inn_input.run_if(in_mode(AppMode::Inn)),
-                    battle::handle_battle_input.run_if(in_mode(AppMode::Battle)),
-                    town::handle_travel_input.run_if(in_mode(AppMode::Travel)),
+                    handle_common_input.run_if(ui::message_unlocked),
+                    town::handle_town_input
+                        .run_if(in_mode(AppMode::Town))
+                        .run_if(ui::message_unlocked),
+                    town::handle_interact_input
+                        .run_if(in_mode(AppMode::Interact))
+                        .run_if(ui::message_unlocked),
+                    town::handle_dialogue_input
+                        .run_if(in_mode(AppMode::Dialogue))
+                        .run_if(ui::message_unlocked),
+                    town::handle_shop_input
+                        .run_if(in_mode(AppMode::Shop))
+                        .run_if(ui::message_unlocked),
+                    town::handle_inn_input
+                        .run_if(in_mode(AppMode::Inn))
+                        .run_if(ui::message_unlocked),
+                    battle::handle_battle_input
+                        .run_if(in_mode(AppMode::Battle))
+                        .run_if(ui::message_unlocked),
+                    town::handle_travel_input
+                        .run_if(in_mode(AppMode::Travel))
+                        .run_if(ui::message_unlocked),
                 )
                     .chain(),
-                (ui::update_message_window, ui::update_town_texture_system),
+                (
+                    ui::update_message_window,
+                    ui::continue_mark_system,
+                    ui::update_town_texture_system,
+                ),
                 (
                     ui::apply_box_style_system,
                     ui::update_status_header_system,
@@ -286,6 +309,7 @@ mod tests {
         }));
         app.insert_resource(BattleStateRes(BattleState::new(create_default_monsters())));
         app.add_event::<ShowMessage>();
+        app.add_event::<ui::ShowMessageQueue>();
         // 本番(main)と同じ並び・同じ run_if で登録する
         app.add_systems(
             Update,

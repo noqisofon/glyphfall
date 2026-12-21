@@ -1,10 +1,14 @@
 pub mod animation;
 pub mod box_chars;
+pub mod message_queue;
 pub mod scanline;
 pub mod view;
 
 pub use animation::*;
 pub use box_chars::{BoxPart, BoxStyle};
+pub use message_queue::{
+    advance_message_queue, continue_mark_system, message_unlocked, MessageQueue, ShowMessageQueue,
+};
 pub use view::*;
 
 use crate::{
