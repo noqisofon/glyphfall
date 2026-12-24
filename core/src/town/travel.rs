@@ -45,7 +45,7 @@ impl TravelPosture {
 
     pub fn description(&self) -> &'static str {
         match self {
-            TravelPosture::Cautious => "警戒を怠らず進む。遭遇率: 15% / 所要日数: 標準",
+            TravelPosture::Cautious => "警戒を怠らず進む。遭遇率: 15% / 所要日数: +1日",
             TravelPosture::Normal => "無理のないペースで進む。遭遇率: 35% / 所要日数: 基準",
             TravelPosture::Bold => "危険を承知で急行する。遭遇率: 65% / 所要日数: 1日短縮",
         }
@@ -132,6 +132,58 @@ pub fn destinations_from(area: AreaId) -> &'static [(AreaId, Position)] {
     }
 }
 
+/// 姿勢「慎重に」で増える所要日数（2026-12-24 りひにー決定）
+pub const CAUTIOUS_EXTRA_DAYS: u32 = 1;
+
+/// 治安による遭遇率倍率の基準となる襲撃率（%/日）。世界の襲撃率がこれと等しければ倍率1.0（仮値）
+pub const SECURITY_BASELINE_RAID_PERCENT: u8 = 10;
+/// 治安による遭遇率倍率の上限（仮値。2026-12-24 の決定「上限を設ける」の値は実装時の仮置き）
+pub const SECURITY_MULTIPLIER_MAX: f32 = 2.0;
+
+/// 世界の襲撃率（%/日）から、姿勢別遭遇率に掛ける倍率を求める（襲撃率 ÷ 基準10%、上限つき）。
+pub fn security_multiplier(raid_percent: u8) -> f32 {
+    (raid_percent as f32 / SECURITY_BASELINE_RAID_PERCENT as f32).min(SECURITY_MULTIPLIER_MAX)
+}
+
+/// 馬車の耐久度の初期値（`carriage_wear_per_day` は耐久度100スタート想定）
+pub const CARRIAGE_MAX_DURABILITY: u32 = 100;
+
+/// 馬車の耐久度を考慮した道のり（2026-12-24 決定: 耐久度0になったら残りは徒歩）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarriageTrip {
+    /// 馬車に乗って進んだ日数
+    pub carriage_days: u32,
+    /// 馬車が壊れ、徒歩で進む日数（仮: 馬車の残り日数 × 徒歩/馬車の基準日数比、切り上げ）
+    pub foot_days: u32,
+    /// 旅のあとの耐久度（0で下限）
+    pub durability_after: u32,
+}
+
+impl CarriageTrip {
+    pub fn total_days(&self) -> u32 {
+        self.carriage_days + self.foot_days
+    }
+}
+
+/// 馬車で `carriage_days` 日かかる道のりを、耐久度 `durability`・1日の減衰 `wear_per_day` で進んだ結果。
+pub fn carriage_trip(durability: u32, wear_per_day: u32, carriage_days: u32) -> CarriageTrip {
+    let ride_days = if wear_per_day == 0 {
+        carriage_days
+    } else {
+        // 耐久度が尽きる日までは乗れる（尽きた日の分は乗ったことにする）
+        durability.div_ceil(wear_per_day).min(carriage_days)
+    };
+    let durability_after = durability.saturating_sub(wear_per_day.saturating_mul(ride_days));
+    let left = carriage_days - ride_days;
+    let foot_days = (left * TravelTransport::Foot.base_days())
+        .div_ceil(TravelTransport::Carriage.base_days());
+    CarriageTrip {
+        carriage_days: ride_days,
+        foot_days,
+        durability_after,
+    }
+}
+
 /// 旅の計画
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TravelPlan {
@@ -172,6 +224,11 @@ impl TravelPlan {
         (self.posture.base_probability() * self.transport.encounter_multiplier()).clamp(0.0, 1.0)
     }
 
+    /// [`Self::encounter_probability`] に治安（世界の襲撃率 %/日）の倍率を掛けたもの（0.0..=1.0）。
+    pub fn encounter_probability_in_world(&self, raid_percent: u8) -> f32 {
+        (self.encounter_probability() * security_multiplier(raid_percent)).clamp(0.0, 1.0)
+    }
+
     /// 峠を越える道かどうか（行き帰りとも）
     pub fn crosses_pass(&self) -> bool {
         self.from_area == AreaId::PassCity || self.destination == AreaId::PassCity
@@ -184,7 +241,8 @@ impl TravelPlan {
             base += PASS_EXTRA_DAYS;
         }
         match self.posture {
-            TravelPosture::Cautious => base,
+            // 慎重に: 低リスク・長旅（ADR-0026。加算日数は 2026-12-24 りひにー決定で +1日）
+            TravelPosture::Cautious => base + CAUTIOUS_EXTRA_DAYS,
             TravelPosture::Normal => base,
             TravelPosture::Bold => base.saturating_sub(1).max(1),
         }
@@ -698,10 +756,19 @@ mod tests {
         let plan_carriage = TravelPlan::new(
             AreaId::Town,
             AreaId::Village,
-            TravelPosture::Cautious,
+            TravelPosture::Normal,
             TravelTransport::Carriage,
         );
         assert_eq!(plan_carriage.calculate_total_days(), 2);
+
+        // 慎重に: +1日（2026-12-24 決定）
+        let plan_cautious = TravelPlan::new(
+            AreaId::Town,
+            AreaId::Village,
+            TravelPosture::Cautious,
+            TravelTransport::Carriage,
+        );
+        assert_eq!(plan_cautious.calculate_total_days(), 3);
     }
 
     #[test]
@@ -709,7 +776,7 @@ mod tests {
         let mut sim =
             TravelSimulation::new(AreaId::Town, AreaId::Village, Position { x: 10, y: 10 });
         sim.plan.transport = TravelTransport::Horse; // 1日で到着
-        sim.plan.posture = TravelPosture::Cautious;
+        sim.plan.posture = TravelPosture::Normal;
 
         sim.start_travel();
         assert_eq!(sim.current_day, 1);
@@ -744,11 +811,58 @@ mod tests {
     }
 
     #[test]
+    fn security_multiplier_is_raid_over_baseline_with_cap() {
+        assert_eq!(security_multiplier(10), 1.0);
+        assert_eq!(security_multiplier(5), 0.5);
+        assert_eq!(security_multiplier(15), 1.5);
+        assert_eq!(security_multiplier(25), SECURITY_MULTIPLIER_MAX);
+        assert_eq!(security_multiplier(0), 0.0);
+    }
+
+    #[test]
+    fn encounter_probability_in_world_scales_and_clamps() {
+        let plan = TravelPlan::new(
+            AreaId::Town,
+            AreaId::Village,
+            TravelPosture::Normal,
+            TravelTransport::Foot,
+        );
+        // 基準の治安なら従来と同じ
+        assert_eq!(plan.encounter_probability_in_world(10), plan.encounter_probability());
+        assert!((plan.encounter_probability_in_world(20) - 0.7).abs() < 1e-6);
+        let bold = TravelPlan::new(
+            AreaId::Town,
+            AreaId::Village,
+            TravelPosture::Bold,
+            TravelTransport::Carriage,
+        );
+        // 0.65 * 1.2 * 2.0 は 1.0 に丸める
+        assert_eq!(bold.encounter_probability_in_world(25), 1.0);
+    }
+
+    #[test]
+    fn carriage_trip_switches_to_foot_when_durability_runs_out() {
+        // 十分な耐久度: 全行程を馬車で
+        let t = carriage_trip(100, 5, 2);
+        assert_eq!((t.carriage_days, t.foot_days, t.durability_after), (2, 0, 90));
+        // 1日で壊れる（残り1日分は徒歩: 1 * 3 / 2 切り上げ = 2日）
+        let t = carriage_trip(8, 10, 2);
+        assert_eq!((t.carriage_days, t.foot_days, t.durability_after), (1, 2, 0));
+        // 既に0: 全行程が徒歩（2日分 → 3日）
+        let t = carriage_trip(0, 5, 2);
+        assert_eq!((t.carriage_days, t.foot_days, t.durability_after), (0, 3, 0));
+        // 減衰0は壊れない
+        let t = carriage_trip(0, 0, 2);
+        assert_eq!((t.carriage_days, t.foot_days), (2, 0));
+        assert_eq!(t.total_days(), 2);
+    }
+
+    #[test]
     fn test_travel_simulation_without_event_arrives() {
         let mut sim =
             TravelSimulation::new(AreaId::Town, AreaId::Village, Position { x: 10, y: 10 });
         sim.plan.transport = TravelTransport::Horse; // 1日で到着
-        sim.plan.posture = TravelPosture::Cautious;
+        sim.plan.posture = TravelPosture::Normal;
 
         sim.start_travel();
 
