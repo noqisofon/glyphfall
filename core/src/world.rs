@@ -13,7 +13,9 @@
 //! 時代・様式の既定値は仕様書の段階値（低／中／低〜中 など）で書き、数値への対応は
 //! [`GRADE_TABLE`] の1か所にまとめてある。**数値はすべて仮値**。
 //!
-//! JSON 保存は [`json`] モジュール。未実装: ゲーム本体（app）への接続、乙女発生率の独立項目化。
+//! 乙女発生頻度 [`DamselFrequency`] は6軸に含めない独立項目（[`WorldSettings::damsel_frequency`]）。
+//!
+//! JSON 保存は [`json`] モジュール。未実装: ゲーム本体（app）への接続。
 //! PROGRESS.md の「詰まり」を参照。
 
 pub mod json;
@@ -37,18 +39,51 @@ impl Percent {
     }
 }
 
-/// 1章あたりの期待発生回数。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EventsPerChapter(f32);
+/// 苦難の乙女の発生頻度（段階）。世界観プリセットの6軸には含めない独立項目
+/// （2026-12-26 りひにー決定。ADR-0027 の扱い）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DamselFrequency {
+    /// 0.2回/章
+    Low,
+    /// 0.3回/章（既定）
+    #[default]
+    Medium,
+    /// 0.6回/章
+    High,
+    /// 1.0回/章
+    VeryHigh,
+}
 
-impl EventsPerChapter {
-    /// 負の値・非有限値は `None`。
-    pub fn new(value: f32) -> Option<Self> {
-        (value.is_finite() && value >= 0.0).then_some(Self(value))
+impl DamselFrequency {
+    pub const ALL: [DamselFrequency; 4] = [
+        DamselFrequency::Low,
+        DamselFrequency::Medium,
+        DamselFrequency::High,
+        DamselFrequency::VeryHigh,
+    ];
+
+    /// 1章あたりの期待発生回数。
+    pub const fn events_per_chapter(self) -> f32 {
+        match self {
+            DamselFrequency::Low => 0.2,
+            DamselFrequency::Medium => 0.3,
+            DamselFrequency::High => 0.6,
+            DamselFrequency::VeryHigh => 1.0,
+        }
     }
 
-    pub const fn get(self) -> f32 {
-        self.0
+    /// JSON の値（`settings.damselEventFrequency`）。
+    pub const fn key(self) -> &'static str {
+        match self {
+            DamselFrequency::Low => "low",
+            DamselFrequency::Medium => "medium",
+            DamselFrequency::High => "high",
+            DamselFrequency::VeryHigh => "very_high",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == key)
     }
 }
 
@@ -127,8 +162,6 @@ define_world_axes! {
     carriage_wear_per_day: u8,
     /// 情報開示レベル
     info_disclosure: InfoDisclosure,
-    /// 苦難の乙女発生率（プリセット軸か独立項目かは未決。現状は時代・様式では変えない）
-    damsel_events_per_chapter: EventsPerChapter,
     /// 仲間運指数（良質な仲間候補が出現する割合）
     companion_luck: Percent,
 }
@@ -176,7 +209,6 @@ pub const BASELINE_AXES: WorldAxes = WorldAxes {
     raid_rate_per_day: Percent(10),
     carriage_wear_per_day: 5,
     info_disclosure: InfoDisclosure::Standard,
-    damsel_events_per_chapter: EventsPerChapter(0.3),
     companion_luck: Percent(35),
 };
 
@@ -369,14 +401,14 @@ pub fn era_style_axes(era: EraPreset, style: StylePreset) -> WorldAxes {
 
 /// ADR-0025 の名前付きプリセット。時代＋様式の上に重ねる上書き。
 ///
-/// 基準3種は ADR-0025 の表の6軸すべてを上書きする（＝選ぶと時代・様式による6軸の差は消える。
-/// 時代・様式は6軸以外の項目にだけ効く）。部分上書きにするかは未決。
+/// 2026-12-26 りひにー決定: 一部の軸だけを上書きし、ここに無い軸は時代・様式の値のまま
+/// （情報開示はどのプリセットも上書きしない）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorldPreset {
     ProsperousCentral,
     LawlessFrontier,
     LiterateTheocracy,
-    /// 中央領を土台に、苦難の乙女発生率だけを突出させる
+    /// 中央領を土台に、苦難の乙女発生頻度を `very_high` にする
     DamselFestivalV104,
     /// 辺境を土台に、仲間運指数だけを最低値にする
     CompanionLuckVeryHard,
@@ -401,39 +433,42 @@ impl WorldPreset {
         }
     }
 
-    /// ADR-0025 の表の値。
+    /// 6軸のうち上書きする軸（部分上書き）。
     pub fn overrides(self) -> WorldOverrides {
-        fn all(
-            literacy: u8,
-            raid: u8,
-            wear: u8,
-            info: InfoDisclosure,
-            damsel: f32,
-            luck: u8,
-        ) -> WorldOverrides {
-            WorldOverrides {
-                literacy_rate: Some(Percent(literacy)),
-                raid_rate_per_day: Some(Percent(raid)),
-                carriage_wear_per_day: Some(wear),
-                info_disclosure: Some(info),
-                damsel_events_per_chapter: Some(EventsPerChapter(damsel)),
-                companion_luck: Some(Percent(luck)),
-            }
-        }
         match self {
-            WorldPreset::ProsperousCentral => all(85, 3, 2, InfoDisclosure::Kind, 0.3, 60),
-            WorldPreset::LawlessFrontier => all(25, 22, 8, InfoDisclosure::Minimal, 0.6, 35),
-            WorldPreset::LiterateTheocracy => all(95, 5, 6, InfoDisclosure::Standard, 0.2, 15),
-            WorldPreset::DamselFestivalV104 => WorldOverrides {
-                damsel_events_per_chapter: Some(EventsPerChapter(1.0)),
+            WorldPreset::ProsperousCentral => WorldOverrides {
+                raid_rate_per_day: Some(Percent(3)),
+                carriage_wear_per_day: Some(2),
+                companion_luck: Some(Percent(60)),
                 ..WorldOverrides::default()
-            }
-            .over(WorldPreset::ProsperousCentral.overrides()),
+            },
+            WorldPreset::LawlessFrontier => WorldOverrides {
+                raid_rate_per_day: Some(Percent(22)),
+                carriage_wear_per_day: Some(8),
+                ..WorldOverrides::default()
+            },
+            WorldPreset::LiterateTheocracy => WorldOverrides {
+                literacy_rate: Some(Percent(95)),
+                raid_rate_per_day: Some(Percent(5)),
+                carriage_wear_per_day: Some(6),
+                companion_luck: Some(Percent(15)),
+                ..WorldOverrides::default()
+            },
+            // 土台の変更を引き継ぐ
+            WorldPreset::DamselFestivalV104 => WorldPreset::ProsperousCentral.overrides(),
             WorldPreset::CompanionLuckVeryHard => WorldOverrides {
                 companion_luck: Some(Percent(5)),
                 ..WorldOverrides::default()
             }
             .over(WorldPreset::LawlessFrontier.overrides()),
+        }
+    }
+
+    /// 乙女発生頻度を上書きするのは V1.04版だけ。
+    pub const fn damsel_frequency(self) -> Option<DamselFrequency> {
+        match self {
+            WorldPreset::DamselFestivalV104 => Some(DamselFrequency::VeryHigh),
+            _ => None,
         }
     }
 }
@@ -447,6 +482,8 @@ pub struct WorldSettings {
     pub preset: Option<WorldPreset>,
     /// プレイヤーの詳細設定（プリセットまでの値からの差分）
     pub overrides: WorldOverrides,
+    /// プレイヤーが指定した乙女発生頻度（独立項目。なければ名前付きプリセット→既定の medium）
+    pub damsel_override: Option<DamselFrequency>,
 }
 
 impl WorldSettings {
@@ -461,6 +498,7 @@ impl WorldSettings {
             style,
             preset: None,
             overrides: WorldOverrides::default(),
+            damsel_override: None,
         }
     }
 
@@ -487,6 +525,13 @@ impl WorldSettings {
     pub fn with_axes(mut self, values: WorldAxes) -> Self {
         self.overrides = WorldOverrides::diff(self.base(), values);
         self
+    }
+
+    /// 苦難の乙女の発生頻度（独立項目）。プレイヤーの指定 → 名前付きプリセット → medium の順。
+    pub fn damsel_frequency(&self) -> DamselFrequency {
+        self.damsel_override
+            .or(self.preset.and_then(WorldPreset::damsel_frequency))
+            .unwrap_or_default()
     }
 
     /// この世界全体の値。
@@ -518,13 +563,31 @@ mod tests {
 
     #[test]
     fn builtin_worlds_match_adr_table() {
-        // 識字率, 治安, 耐久度減衰, 情報開示, 乙女発生率, 仲間運
+        // 既定の時代・様式（中世盛期＋イバラギーッパ）の上に部分上書きした値。
+        // 識字率, 治安, 耐久度減衰, 情報開示, 乙女発生頻度, 仲間運
+        // 中世盛期の識字率=低(20)・情報開示=最小限(1)、仲間運=基準(35)。
         let expected = [
-            ("豊かな中央領", 85, 3, 2, 3, 0.3, 60),
-            ("辺境の無法地帯", 25, 22, 8, 1, 0.6, 35),
-            ("識字ある神権都市", 95, 5, 6, 2, 0.2, 15),
-            ("V1.04幼馴染誘拐祭り版", 85, 3, 2, 3, 1.0, 60),
-            ("仲間運Very Hard版", 25, 22, 8, 1, 0.6, 5),
+            ("豊かな中央領", 20, 3, 2, 1, DamselFrequency::Medium, 60),
+            ("辺境の無法地帯", 20, 22, 8, 1, DamselFrequency::Medium, 35),
+            ("識字ある神権都市", 95, 5, 6, 1, DamselFrequency::Medium, 15),
+            (
+                "V1.04幼馴染誘拐祭り版",
+                20,
+                3,
+                2,
+                1,
+                DamselFrequency::VeryHigh,
+                60,
+            ),
+            (
+                "仲間運Very Hard版",
+                20,
+                22,
+                8,
+                1,
+                DamselFrequency::Medium,
+                5,
+            ),
         ];
         for ((name, settings), row) in WorldSettings::builtin().into_iter().zip(expected) {
             let axes = settings.resolve();
@@ -534,7 +597,7 @@ mod tests {
                 axes.raid_rate_per_day.get(),
                 axes.carriage_wear_per_day,
                 axes.info_disclosure.level(),
-                axes.damsel_events_per_chapter.get(),
+                settings.damsel_frequency(),
                 axes.companion_luck.get(),
             );
             assert_eq!(actual, row);
@@ -601,34 +664,73 @@ mod tests {
 
         // 時代・様式の表に無い軸は基準値のまま
         assert_eq!(late.companion_luck, BASELINE_AXES.companion_luck);
-        assert_eq!(
-            late.damsel_events_per_chapter,
-            BASELINE_AXES.damsel_events_per_chapter
-        );
     }
 
     #[test]
-    fn named_preset_overrides_era_and_style() {
+    fn named_preset_overrides_only_some_axes() {
         let early = WorldSettings::new(EraPreset::EarlyMedieval, StylePreset::HistoricalFantasy);
         assert_eq!(
             early.resolve().literacy_rate,
             Grade::VeryLow.literacy_rate()
         );
 
-        let festival = early.with_preset(WorldPreset::DamselFestivalV104);
-        assert_eq!(festival.resolve().literacy_rate, percent(85));
-        assert_eq!(
-            festival.resolve().damsel_events_per_chapter,
-            EventsPerChapter::new(1.0).unwrap()
-        );
+        // 中央領は識字率・情報開示を上書きしない（時代の差が残る）
+        let central = early.with_preset(WorldPreset::ProsperousCentral);
+        let axes = central.resolve();
+        assert_eq!(axes.literacy_rate, Grade::VeryLow.literacy_rate());
+        assert_eq!(axes.info_disclosure, InfoDisclosure::Minimal);
+        assert_eq!(axes.raid_rate_per_day, percent(3));
+        assert_eq!(axes.carriage_wear_per_day, 2);
+        assert_eq!(axes.companion_luck, percent(60));
+
+        // 神権都市は識字率も上書きする
+        let theocracy = early.with_preset(WorldPreset::LiterateTheocracy);
+        assert_eq!(theocracy.resolve().literacy_rate, percent(95));
 
         // プレイヤーの詳細設定は名前付きプリセットより優先
-        let custom = festival.with_axes(WorldAxes {
+        let custom = central.with_axes(WorldAxes {
             literacy_rate: percent(40),
-            ..festival.base()
+            ..central.base()
         });
         assert_eq!(custom.resolve().literacy_rate, percent(40));
-        assert_eq!(custom.base().literacy_rate, percent(85));
+        assert_eq!(custom.base().literacy_rate, Grade::VeryLow.literacy_rate());
+    }
+
+    #[test]
+    fn derived_presets_inherit_their_base() {
+        let v104 = WorldPreset::DamselFestivalV104.overrides();
+        assert_eq!(v104, WorldPreset::ProsperousCentral.overrides());
+        let hard = WorldPreset::CompanionLuckVeryHard.overrides();
+        assert_eq!(hard.raid_rate_per_day, Some(percent(22)));
+        assert_eq!(hard.companion_luck, Some(percent(5)));
+        // 情報開示はどのプリセットも上書きしない
+        for preset in WorldPreset::ALL {
+            assert_eq!(preset.overrides().info_disclosure, None);
+        }
+    }
+
+    #[test]
+    fn damsel_frequency_is_independent_from_axes() {
+        let plain = WorldSettings::new(EraPreset::Renaissance, StylePreset::Narrowpa);
+        assert_eq!(plain.damsel_frequency(), DamselFrequency::Medium);
+        assert_eq!(DamselFrequency::Medium.events_per_chapter(), 0.3);
+
+        // V1.04版だけが上書きする
+        for preset in WorldPreset::ALL {
+            let expected = if preset == WorldPreset::DamselFestivalV104 {
+                DamselFrequency::VeryHigh
+            } else {
+                DamselFrequency::Medium
+            };
+            assert_eq!(plain.with_preset(preset).damsel_frequency(), expected);
+        }
+
+        // プレイヤーの指定が最優先。6軸の値は変わらない
+        let mut festival = plain.with_preset(WorldPreset::DamselFestivalV104);
+        let axes = festival.resolve();
+        festival.damsel_override = Some(DamselFrequency::Low);
+        assert_eq!(festival.damsel_frequency(), DamselFrequency::Low);
+        assert_eq!(festival.resolve(), axes);
     }
 
     #[test]
@@ -681,7 +783,10 @@ mod tests {
     fn out_of_range_values_are_rejected() {
         assert!(Percent::new(100).is_some());
         assert!(Percent::new(101).is_none());
-        assert!(EventsPerChapter::new(-0.1).is_none());
-        assert!(EventsPerChapter::new(f32::NAN).is_none());
+        assert_eq!(
+            DamselFrequency::from_key("very_high"),
+            Some(DamselFrequency::VeryHigh)
+        );
+        assert_eq!(DamselFrequency::from_key("always"), None);
     }
 }

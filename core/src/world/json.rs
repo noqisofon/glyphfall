@@ -17,12 +17,12 @@
 //! ```
 //!
 //! キー名のうち `namedPreset`・`security` の値・`infrastructureDurability` の値（段階値キー）・
-//! `infoDisclosure`・`companionLuck`・`damselEventsPerChapter` は仕様書に対応がなく、仮に決めたもの。
+//! `infoDisclosure`・`companionLuck` は仕様書に対応がなく、仮に決めたもの。
 
 use serde_json::{json, Map, Value};
 
 use super::{
-    EraPreset, EventsPerChapter, Grade, InfoDisclosure, Percent, StylePreset, WorldOverrides,
+    DamselFrequency, EraPreset, Grade, InfoDisclosure, Percent, StylePreset, WorldOverrides,
     WorldPreset, WorldSettings, GRADE_TABLE,
 };
 
@@ -123,7 +123,10 @@ impl WorldSettings {
         let mut settings = Map::new();
         let o = &self.overrides;
         if let Some(v) = o.literacy_rate {
-            settings.insert("literacyRate".into(), json!(grade_by("識字率", v, |r| r.1)?));
+            settings.insert(
+                "literacyRate".into(),
+                json!(grade_by("識字率", v, |r| r.1)?),
+            );
         }
         if let Some(v) = o.raid_rate_per_day {
             settings.insert("security".into(), json!(grade_by("治安", v, |r| r.2)?));
@@ -139,11 +142,12 @@ impl WorldSettings {
         if let Some(v) = o.info_disclosure {
             settings.insert("infoDisclosure".into(), json!(v.level()));
         }
-        if let Some(v) = o.damsel_events_per_chapter {
-            settings.insert("damselEventsPerChapter".into(), json!(v.get()));
-        }
         if let Some(v) = o.companion_luck {
             settings.insert("companionLuck".into(), json!(v.get()));
+        }
+
+        if let Some(v) = self.damsel_override {
+            settings.insert("damselEventFrequency".into(), json!(v.key()));
         }
 
         let mut root = Map::new();
@@ -193,6 +197,7 @@ impl WorldSettings {
             .and_then(preset_from_key);
 
         let mut overrides = WorldOverrides::default();
+        let mut damsel_override = None;
         if let Some(settings) = root.get("settings").and_then(Value::as_object) {
             let grade = |key: &str| {
                 settings
@@ -208,15 +213,16 @@ impl WorldSettings {
                 .get("infoDisclosure")
                 .and_then(Value::as_u64)
                 .and_then(info_from_level);
-            overrides.damsel_events_per_chapter = settings
-                .get("damselEventsPerChapter")
-                .and_then(Value::as_f64)
-                .and_then(|v| EventsPerChapter::new(v as f32));
             overrides.companion_luck = settings
                 .get("companionLuck")
                 .and_then(Value::as_u64)
                 .and_then(|v| u8::try_from(v).ok())
                 .and_then(Percent::new);
+            // 旧キー damselEventsPerChapter は読まない（damselEventFrequency に置き換え）
+            damsel_override = settings
+                .get("damselEventFrequency")
+                .and_then(Value::as_str)
+                .and_then(DamselFrequency::from_key);
         }
 
         Ok(Self {
@@ -224,6 +230,7 @@ impl WorldSettings {
             style,
             preset,
             overrides,
+            damsel_override,
         })
     }
 
@@ -275,12 +282,13 @@ mod tests {
         s.overrides.raid_rate_per_day = Some(Grade::MidToHigh.raid_rate_per_day());
         s.overrides.carriage_wear_per_day = Some(Grade::High.carriage_wear_per_day());
         s.overrides.info_disclosure = Some(InfoDisclosure::Kind);
-        s.overrides.damsel_events_per_chapter = EventsPerChapter::new(1.0);
+        s.damsel_override = Some(DamselFrequency::High);
         s.overrides.companion_luck = Percent::new(5);
 
         let text = s.to_json_string().unwrap();
         assert!(text.contains("\"literacyRate\": \"low\""));
         assert!(text.contains("\"security\": \"mid_to_high\""));
+        assert!(text.contains("\"damselEventFrequency\": \"high\""));
         let back = WorldSettings::from_json_str(&text).unwrap();
         assert_eq!(back, s);
         assert_eq!(back.resolve(), s.resolve());
@@ -292,6 +300,17 @@ mod tests {
             let back = WorldSettings::from_json(&world.to_json().unwrap()).unwrap();
             assert_eq!(back, world);
         }
+    }
+
+    #[test]
+    fn old_damsel_key_is_ignored() {
+        let s = WorldSettings::from_json(&json!({
+            "formatVersion": 1,
+            "settings": { "damselEventsPerChapter": 1.0, "damselEventFrequency": "always" }
+        }))
+        .unwrap();
+        assert_eq!(s.damsel_override, None);
+        assert_eq!(s.damsel_frequency(), DamselFrequency::Medium);
     }
 
     #[test]
@@ -336,6 +355,9 @@ mod tests {
         assert_eq!(s.style, WorldSettings::DEFAULT_STYLE);
         assert_eq!(s.preset, None);
         assert_eq!(s.overrides.literacy_rate, None);
-        assert_eq!(s.overrides.raid_rate_per_day, Some(Grade::Mid.raid_rate_per_day()));
+        assert_eq!(
+            s.overrides.raid_rate_per_day,
+            Some(Grade::Mid.raid_rate_per_day())
+        );
     }
 }
