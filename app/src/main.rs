@@ -7,6 +7,7 @@ mod macros;
 mod party;
 mod town;
 mod ui;
+mod world;
 
 use battle::{create_default_monsters, BattleState, BattleStateRes};
 use event::{SuddenEventHistoryRes, SuddenEventRegistryRes};
@@ -117,6 +118,7 @@ fn main() {
         .insert_resource(FrameMode(AppMode::Town))
         .insert_resource(PlayerInventoryRes::default())
         .insert_resource(party::TravelSkillsRes::default())
+        .insert_resource(world::WorldSettingsRes::default())
         .insert_resource(ActiveDialogue::default())
         .insert_resource(CommandMenuState::default())
         .insert_resource(TravelState::default())

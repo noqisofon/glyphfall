@@ -4,6 +4,7 @@ use super::{
     TravelStepOutcome, TravelTransport, SHOP_ITEMS,
 };
 use crate::event::{SuddenEventHistoryRes, SuddenEventRegistryRes};
+use crate::world::WorldSettingsRes;
 use crate::party::{PlayerInventoryRes, ReserveRosterRes, TravelSkillsRes, CURRENCY_UNIT};
 use glyphfall_core::town::{
     available_choices, destinations_from, resolve_event, CompanionPlacement, EventContext,
@@ -603,6 +604,7 @@ pub fn handle_travel_input(
     mut travel_state: ResMut<TravelState>,
     mut inv: ResMut<PlayerInventoryRes>,
     skills: Res<TravelSkillsRes>,
+    world: Res<WorldSettingsRes>,
     mut party: ResMut<PartyStateRes>,
     mut reserve: ResMut<ReserveRosterRes>,
     event_registry: Res<SuddenEventRegistryRes>,
@@ -664,9 +666,18 @@ pub fn handle_travel_input(
 
             if let Some(posture) = posture {
                 sim.select_posture(posture);
+                // 世界の治安・馬車の傷みを旅に渡し、乗合馬車の耐久度を引き直す（旅ごと。持ち越さない）
+                let axes = world.axes();
+                sim.set_world(axes.raid_rate_per_day.get(), axes.carriage_wear_per_day);
+                sim.roll_carriage_durability(&mut rng);
+                let omen = sim
+                    .carriage_omen()
+                    .map(|line| format!("\n{}", line))
+                    .unwrap_or_default();
                 msg_events.send(ShowMessage(format!(
-                    "移動姿勢を「{}」に決定した。\n次に移動手段を選択してください。",
-                    posture.label()
+                    "移動姿勢を「{}」に決定した。\n次に移動手段を選択してください。{}",
+                    posture.label(),
+                    omen
                 )));
             } else if keyboard.just_pressed(KeyCode::Escape) {
                 if !sim.back_phase() {
@@ -838,6 +849,7 @@ mod tests {
         };
         app.insert_resource(PlayerInventoryRes(inv));
         app.init_resource::<TravelSkillsRes>();
+        app.init_resource::<WorldSettingsRes>();
         app.init_resource::<ReserveRosterRes>();
         app.insert_resource(PartyStateRes(glyphfall_core::party::PartyState {
             selected_index: 0,

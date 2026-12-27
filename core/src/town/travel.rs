@@ -148,6 +148,15 @@ pub fn security_multiplier(raid_percent: u8) -> f32 {
 /// 馬車の耐久度の初期値（`carriage_wear_per_day` は耐久度100スタート想定）
 pub const CARRIAGE_MAX_DURABILITY: u32 = 100;
 
+/// 世界設定を渡されなかったときの馬車耐久度の減衰（基準値 `BASELINE_AXES` と同じ）
+pub const DEFAULT_CARRIAGE_WEAR_PER_DAY: u8 = 5;
+/// 乗る前に馬車の傷みを一言で匂わせる耐久度のしきい値（2026-12-26 決定: 30以下）
+pub const CARRIAGE_OMEN_THRESHOLD: u32 = 30;
+/// 傷んだ馬車の予兆（数値は見せない）
+pub const CARRIAGE_OMEN_MESSAGE: &str = "乗合馬車の車軸がぎしぎしと鳴っている。";
+/// 馬車が壊れた日の台詞
+pub const CARRIAGE_BREAKDOWN_MESSAGE: &str = "車軸が折れ、馬車は動かなくなった。ここからは歩きだ。";
+
 /// 馬車の耐久度を考慮した道のり（2026-12-24 決定: 耐久度0になったら残りは徒歩）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarriageTrip {
@@ -234,18 +243,28 @@ impl TravelPlan {
         self.from_area == AreaId::PassCity || self.destination == AreaId::PassCity
     }
 
-    /// 姿勢と手段から総所要日数を算出
-    pub fn calculate_total_days(&self) -> u32 {
+    /// 姿勢の加減を含まない、移動手段と道のりだけで決まる日数（峠の加算を含む）
+    pub fn transport_days(&self) -> u32 {
         let mut base = self.transport.base_days();
         if self.crosses_pass() {
             base += PASS_EXTRA_DAYS;
         }
+        base
+    }
+
+    /// 移動手段で `base` 日かかる道のりに、姿勢の加減を反映した日数
+    pub fn days_with_posture(&self, base: u32) -> u32 {
         match self.posture {
             // 慎重に: 低リスク・長旅（ADR-0026。加算日数は 2026-12-24 りひにー決定で +1日）
             TravelPosture::Cautious => base + CAUTIOUS_EXTRA_DAYS,
             TravelPosture::Normal => base,
             TravelPosture::Bold => base.saturating_sub(1).max(1),
         }
+    }
+
+    /// 姿勢と手段から総所要日数を算出
+    pub fn calculate_total_days(&self) -> u32 {
+        self.days_with_posture(self.transport_days())
     }
 }
 
@@ -306,6 +325,14 @@ pub struct TravelSimulation {
     pub pass_ambush_done: bool,
     /// 旅計画UIの選択中カーソル
     pub selected_index: usize,
+    /// 世界の治安（襲撃率 %/日）。遭遇率に [`security_multiplier`] で掛かる。既定は基準値（倍率1.0）
+    pub raid_percent: u8,
+    /// 世界の馬車耐久度の減衰（1日あたり）
+    pub carriage_wear_per_day: u8,
+    /// この旅で乗る乗合馬車の耐久度（1〜100）。旅ごとに引き直し、持ち越さない（2026-12-26 決定）
+    pub carriage_durability: Option<u32>,
+    /// 馬車に乗って進める日数。旅の開始時に決まる（馬車以外では 0）
+    pub carriage_ride_days: u32,
 }
 
 impl Default for TravelSimulation {
@@ -347,7 +374,47 @@ impl TravelSimulation {
             awaiting_battle: false,
             pass_ambush_done: false,
             selected_index: 0,
+            raid_percent: SECURITY_BASELINE_RAID_PERCENT,
+            carriage_wear_per_day: DEFAULT_CARRIAGE_WEAR_PER_DAY,
+            carriage_durability: None,
+            carriage_ride_days: 0,
         }
+    }
+
+    /// 世界の値（治安・馬車耐久度の減衰）を旅に渡す。
+    pub fn set_world(&mut self, raid_percent: u8, carriage_wear_per_day: u8) {
+        self.raid_percent = raid_percent;
+        self.carriage_wear_per_day = carriage_wear_per_day;
+    }
+
+    /// 乗合馬車の耐久度を 1〜100 の一様乱数で引き直す（旅ごと）。
+    pub fn roll_carriage_durability<R: rand::Rng>(&mut self, rng: &mut R) {
+        self.carriage_durability = Some(rng.gen_range(1..=CARRIAGE_MAX_DURABILITY));
+    }
+
+    /// 馬車の傷み具合を示す一言。耐久度が [`CARRIAGE_OMEN_THRESHOLD`] 以下のときだけ出る（数値は見せない）。
+    pub fn carriage_omen(&self) -> Option<&'static str> {
+        self.carriage_durability
+            .filter(|d| *d <= CARRIAGE_OMEN_THRESHOLD)
+            .map(|_| CARRIAGE_OMEN_MESSAGE)
+    }
+
+    /// `day` 日目に実際に使っている移動手段（馬車が壊れたあとは徒歩）
+    fn transport_on_day(&self, day: u32) -> TravelTransport {
+        if self.plan.transport == TravelTransport::Carriage && day > self.carriage_ride_days {
+            TravelTransport::Foot
+        } else {
+            self.plan.transport
+        }
+    }
+
+    /// `day` 日目の突発イベント基礎確率（姿勢×その日の移動手段×治安）
+    fn encounter_probability_on_day(&self, day: u32) -> f32 {
+        TravelPlan {
+            transport: self.transport_on_day(day),
+            ..self.plan.clone()
+        }
+        .encounter_probability_in_world(self.raid_percent)
     }
 
     /// 移動先の選択を行い、移動姿勢選択フェーズへ移行
@@ -391,7 +458,20 @@ impl TravelSimulation {
     pub fn start_travel(&mut self) -> String {
         self.phase = TravelPhase::Traveling;
         self.current_day = 1;
-        self.total_days = self.plan.calculate_total_days();
+        // 馬車は耐久度が尽きたら残りを徒歩にする（2026-12-26 決定。運賃は返金しない）
+        if self.plan.transport == TravelTransport::Carriage {
+            let durability = self.carriage_durability.unwrap_or(CARRIAGE_MAX_DURABILITY);
+            let trip = carriage_trip(
+                durability,
+                self.carriage_wear_per_day as u32,
+                self.plan.transport_days(),
+            );
+            self.carriage_ride_days = trip.carriage_days;
+            self.total_days = self.plan.days_with_posture(trip.total_days());
+        } else {
+            self.carriage_ride_days = 0;
+            self.total_days = self.plan.calculate_total_days();
+        }
         self.log_history.clear();
         self.pending_event = None;
         self.awaiting_battle = false;
@@ -411,7 +491,7 @@ impl TravelSimulation {
         rng: &mut R,
     ) -> TravelStepOutcome {
         // 峠向こうへ向かう旅は、中日に必ず山賊が出る（抽選より優先。帰り道は抽選のみ）
-        let pass_day = self.plan.calculate_total_days().div_ceil(2);
+        let pass_day = self.total_days.div_ceil(2);
         let triggered = if self.plan.destination == AreaId::PassCity
             && !self.pass_ambush_done
             && self.current_day >= pass_day
@@ -424,7 +504,7 @@ impl TravelSimulation {
             })
         } else {
             // 突発イベントの抽選
-            try_trigger_sudden_event(registry, history, self.plan.encounter_probability(), rng)
+            try_trigger_sudden_event(registry, history, self.encounter_probability_on_day(self.current_day), rng)
         };
 
         if let Some(event) = triggered {
@@ -570,13 +650,21 @@ impl TravelSimulation {
 
     /// 日数・移動手段に応じた情景メッセージを生成
     fn generate_day_scenery(&self, day: u32) -> String {
-        let transport_prefix = match self.plan.transport {
+        let broke_today = self.plan.transport == TravelTransport::Carriage
+            && self.carriage_ride_days < self.total_days
+            && day == self.carriage_ride_days + 1;
+        let transport_prefix = match self.transport_on_day(day) {
             TravelTransport::Foot => "自らの足で歩みを進める。",
             TravelTransport::Horse => "軽快に馬を駆り、風を切って疾走する。",
             TravelTransport::Carriage => "荷車を引く馬車に揺られ、車輪がきしむ音が響く。",
         };
 
-        if day == 1 {
+        if broke_today {
+            format!(
+                "【第{}日目】{}{}",
+                day, CARRIAGE_BREAKDOWN_MESSAGE, transport_prefix
+            )
+        } else if day == 1 {
             format!(
                 "【第1日目】{}を出発し、{}へ向けて街道へ踏み出した。{}",
                 self.plan.from_area.name(),
@@ -1005,5 +1093,63 @@ mod tests {
         let sim = sim_with_event(SuddenEventCategory::PotentialCompanion, TravelTransport::Foot);
         let intro = COMPANION_CANDIDATES[sim.event_candidate].intro;
         assert!(sim.current_message.contains(intro));
+    }
+
+    fn carriage_sim(durability: u32, wear: u8) -> TravelSimulation {
+        let mut sim = TravelSimulation::new(AreaId::Town, AreaId::Village, Position { x: 0, y: 0 });
+        sim.set_world(10, wear);
+        sim.carriage_durability = Some(durability);
+        sim.select_posture(TravelPosture::Normal);
+        sim.select_transport(TravelTransport::Carriage);
+        sim.start_travel();
+        sim
+    }
+
+    #[test]
+    fn carriage_with_enough_durability_rides_the_whole_way() {
+        let sim = carriage_sim(100, 5);
+        assert_eq!((sim.carriage_ride_days, sim.total_days), (2, 2));
+    }
+
+    #[test]
+    fn broken_carriage_turns_the_rest_into_foot_days() {
+        // 耐久度8・減衰10 → 1日で壊れ、残り1馬車日 = 徒歩2日（切り上げ）
+        let sim = carriage_sim(8, 10);
+        assert_eq!((sim.carriage_ride_days, sim.total_days), (1, 3));
+        assert!(sim.generate_day_scenery(1).contains("馬車に揺られ"));
+        assert!(sim.generate_day_scenery(2).contains(CARRIAGE_BREAKDOWN_MESSAGE));
+        assert!(!sim.generate_day_scenery(3).contains(CARRIAGE_BREAKDOWN_MESSAGE));
+        // 壊れたあとの遭遇率は徒歩の倍率（馬車の1.2倍ではない）
+        let foot = TravelPlan { transport: TravelTransport::Foot, ..sim.plan.clone() };
+        assert_eq!(sim.encounter_probability_on_day(1), sim.plan.encounter_probability());
+        assert_eq!(sim.encounter_probability_on_day(2), foot.encounter_probability());
+    }
+
+    #[test]
+    fn security_scales_probability_in_simulation() {
+        let mut sim = carriage_sim(100, 5);
+        let normal = sim.encounter_probability_on_day(1);
+        sim.set_world(5, 5);
+        assert!((sim.encounter_probability_on_day(1) - normal * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn carriage_omen_appears_only_for_worn_carriage() {
+        let mut sim = TravelSimulation::default();
+        assert_eq!(sim.carriage_omen(), None);
+        sim.carriage_durability = Some(31);
+        assert_eq!(sim.carriage_omen(), None);
+        sim.carriage_durability = Some(30);
+        assert_eq!(sim.carriage_omen(), Some(CARRIAGE_OMEN_MESSAGE));
+    }
+
+    #[test]
+    fn rolled_durability_is_within_1_to_100() {
+        let mut sim = TravelSimulation::default();
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..500 {
+            sim.roll_carriage_durability(&mut rng);
+            assert!((1..=100).contains(&sim.carriage_durability.unwrap()));
+        }
     }
 }
