@@ -47,6 +47,10 @@
 - りひにーが手元で旅の山賊戦を確認する: (1) 勝利後に暗転旅画面へ戻り日数が1日進む (2) 逃走後も同様に戻る (3) 戦闘の魔物が出発地の街に引っ張られない。
 - 手元で `cargo run -p glyphfall` し、`[F2]` で3種の枠が切れ目なく表示されるか確認する。
 
+## 2026-12-29 の作業
+- M1〜M6 は実装済み。M4 の残りは実機確認のみで、新しい決定・Issue・PR の更新なし（master は PR #27 マージのまま）。設計判断なしで進められる作業が無いため新規実装なし。
+- 検証: `cargo test -p glyphfall-core` 149件成功。
+
 ## 2026-12-28 の作業（M4: 12/26 の決定4〜6 を実装）
 - 決定5: `TravelSimulation` に `raid_percent`／`carriage_wear_per_day`／`carriage_durability`／`carriage_ride_days` を追加。`roll_carriage_durability` で旅ごとに 1〜100 の一様乱数を引き、`carriage_omen()` は耐久度30以下のとき「乗合馬車の車軸がぎしぎしと鳴っている。」を返す（数値は出さない）。`start_travel` で `carriage_trip` により馬車で進める日数を決め、壊れたら残りを徒歩の日数（仮換算は 12-25 のまま）にして総日数に反映。壊れた日の台詞は `CARRIAGE_BREAKDOWN_MESSAGE`（仮の文言）。運賃は返金しない。
 - 突発イベントの基礎確率は `encounter_probability_on_day`（姿勢×その日の移動手段×治安倍率）。馬車が壊れたあとは徒歩の倍率1.0。`advance_day` の峠山賊の中日は `total_days` から求める（馬車が壊れて日数が変わっても中日にずれない）。
